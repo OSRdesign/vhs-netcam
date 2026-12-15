@@ -1,5 +1,7 @@
-// Local recording probe: JPEG frames and microphone audio into one file on
-// the microSD card (/sd/vhs-netcam-probe/rec-NNNN.vrec).
+// Local recording: JPEG frames and microphone sound into one file on the
+// microSD card (/sd/vhs-netcam/rec-NNNN.vrec). The frames come from the
+// camera service, so a stream can run beside a recording (both at the same
+// size, up to REC_STREAM_MAX_SIZE).
 //
 // File format "VHSREC1" (little-endian, append-only, byte-exact framing):
 //   file header, 64 bytes:
@@ -18,31 +20,37 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
+
+#include "jsonw.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct {
-    int secs;        // 0: until stop
-    int size;        // F0_SIZES index
-    int q;
-    int xclk;
-    int fb;
-    int fps;         // cap, 0: none
-    int mic;         // 1: record the microphone too
-    int rate;        // microphone sample rate
-    int bs;          // card write size, bytes (multiple of 512)
-    int ring_kb;     // PSRAM ring between the camera and the card writer
-    int sync_s;      // fsync period, s (0: only at the end)
-    bool wsrc_int;   // write from an internal DMA buffer (else straight from PSRAM)
-} rec_args_t;
+    int secs;       // 0: until stopped
+    int size;       // F0_SIZES index; -1: the default (or what a stream uses)
+    int quality;    // -1: the default
+    bool audio;
+} rec_opts_t;
 
-bool rec_start(const rec_args_t *a);
+typedef struct {
+    int status;            // HTTP status
+    const char *code;
+    const char *message;
+} rec_refusal_t;
+
+void rec_init(void);
+// Starts a recording; the file name goes to name (16 bytes).
+bool rec_start(const rec_opts_t *o, char *name, size_t cap, rec_refusal_t *why);
 void rec_stop(void);
+void rec_stop_reason(const char *reason);
 bool rec_running(void);
 // True when name is the file being recorded now.
 bool rec_is_file(const char *name);
+// The "recording" object of /status and /rec answers.
+void rec_status_json(jw_t *w);
 
 #ifdef __cplusplus
 }

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Fetch recordings from the probe's microSD card over Wi-Fi (the /sd endpoints).
+"""Fetch recordings from the camera's microSD card over Wi-Fi (the /sd endpoints).
 
     python tools/vrec_fetch.py --host 192.168.1.57 --token TOKEN list
     python tools/vrec_fetch.py --host 192.168.1.57 --token TOKEN get rec-0001.vrec [--sha256 HEX] [--out DIR]
     python tools/vrec_fetch.py --host 192.168.1.57 --token TOKEN del rec-0001.vrec
 
-The token is the per-boot one the serial console's `info` prints (or set
-VHSNETCAM_TOKEN). It is sent in an Authorization header, not in the URL.
+The token is the pairing token (POST /pair, or the console's `token show`);
+set VHSNETCAM_TOKEN. It is sent in an Authorization header, not in the URL.
 `get` resumes a partial download (HTTP Range), then prints the size, the speed
-and the SHA-256; with --sha256 (from the console's `sdsum` or `F0 rec_sum`) it
+and the SHA-256; with --sha256 (from the console's `sdsum` or `NC rec_sum`) it
 also says whether they match. Only standard-library Python.
 """
 import argparse
@@ -112,7 +112,7 @@ def main(argv=None):
     d.add_argument("name")
     a = ap.parse_args(argv)
     if not a.token:
-        ap.error("--token (or VHSNETCAM_TOKEN) is needed: type info on the serial console")
+        ap.error("--token (or VHSNETCAM_TOKEN) is needed: type token show on the serial console")
     return {"list": cmd_list, "get": cmd_get, "del": cmd_del}[a.cmd](a)
 
 

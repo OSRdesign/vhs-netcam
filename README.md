@@ -3,29 +3,35 @@
 Network camera firmware for [VHS](https://github.com/OSRdesign/cyberdeck-zero-apps/tree/main/apps/vhs), the
 CyberdeckZero video app, on a **Seeed XIAO ESP32S3 Sense**.
 
-**This is step F0: a probe firmware.** It is not the camera yet. It measures, on the real board, what the plan
-left open, and prints the results over USB serial:
+**Version 0.1.0 (step F1).** The camera streams picture and sound to a deck on the same Wi-Fi network, serves a
+plain MJPEG stream and snapshots to any browser or VLC, and records to its microSD card. It needs a pairing
+token for everything; the token is handed out only while the BOOT button opens a pairing window.
 
-- the camera's JPEG frame rate and frame size for each picture size, JPEG quality and XCLK;
-- memory use (internal RAM and PSRAM) at each step;
-- the chip's temperature over time;
-- Wi-Fi throughput: an MJPEG-over-HTTP stream, a raw TCP send to a listener on the deck, and an HTTP "blast";
-- the PDM microphone: level, DC offset, the real sample rate, overruns.
+- `GET /av`: one stream with the JPEG frames, 16 kHz mono sound and the camera's clock, each record stamped with
+  the camera's time in microseconds (format in [PROTOCOL.md](PROTOCOL.md)).
+- `GET /stream` (MJPEG) and `GET /snapshot.jpg` for browsers, VLC and `curl`.
+- Picture controls (brightness, flip, mirror, white balance, exposure and more), settings, recording, and the
+  card's recordings over HTTP.
+- Home Wi-Fi (up to 3 networks, typed once over USB), or the camera's own network when none is in reach.
+- A watchdog restarts the camera when frames stop; a thermal guard halves the frame rate at 65 C and pauses the
+  camera at 70 C.
 
-Every result is one line, `F0 <kind> key=value ...`, so a saved console log turns into tables with
-`tools/f0_table.py`.
+The console prints one line per event, `NC <kind> key=value ...`; `tools/f0_table.py` turns a saved log into
+tables. F0, the probe firmware that measured the board, is in the git history (commits `a28a2c8`, `2bce079`).
 
 ## Hardware
 
 | Part | Notes |
 |------|-------|
 | Seeed XIAO ESP32S3 Sense | 8 MB flash, 8 MB octal PSRAM; camera board with the OV3660 (the OV5640 and OV2640 are detected too) |
-| U.FL antenna | **Fit it.** The Wi-Fi numbers mean little without it |
-| Heat sink | Fit it for the temperature runs |
+| U.FL antenna | **Fit it.** |
+| Heat sink | Fit it: an HD stream warms the chip to about 60 C |
+| microSD card | FAT32 (SDHC). Never formatted by the firmware |
 | USB-C data cable | Power, flashing and the console |
 
 Pins (`src/config.h`): camera as Seeed's map (XCLK 10, SDA 40, SCL 39, D0-D7 15 17 18 16 14 12 11 48, VSYNC 38,
-HREF 47, PCLK 13); PDM microphone clock 42, data 41; LED 21 (lit when low), on while the camera runs.
+HREF 47, PCLK 13); PDM microphone clock 42, data 41; card SPI SCK 7, MISO 8, MOSI 9, CS 21; LED 21 (lit when
+low); BOOT button 0.
 
 ## Build (Windows)
 
@@ -50,13 +56,12 @@ Not from Git Bash: ESP-IDF's tool installer refuses MSYS shells, and a first bui
 set.
 
 All PlatformIO projects on the PC share `%USERPROFILE%\.platformio`. A project pinned to another pioarduino
-release (55.03.39, for example) swaps the toolchain, esptool and SCons for its own versions when it builds, and
-this project swaps them back on its next build (a few minutes). Never run two `pio` commands at once, uploads
-included: they delete each other's tools half way.
+release swaps the toolchain, esptool and SCons for its own versions when it builds. Never run two `pio` commands at
+once, uploads included. To keep this project's tools apart, set `PLATFORMIO_CORE_DIR` to a folder of its own
+before every `pio` command.
 
-The first build downloads the pinned platform, ESP-IDF 5.5.6, the toolchain and the camera component
-(about 1.5 GB); it took 45 minutes here, downloads and full compile. After a change in `src/` a build takes about
-2 minutes.
+The first build downloads the pinned platform, ESP-IDF 5.5.6, the toolchain and the components (about 1.5 GB).
+After a change in `src/` a build takes about 2 minutes. The build is free of warnings; keep it so.
 
 ```powershell
 cd vhs-netcam
@@ -72,6 +77,11 @@ Pinned versions:
 | ESP-IDF | 5.5.6 | brought by the platform |
 | GCC (xtensa-esp-elf) | 14.4.0 (20261030) | brought by the platform |
 | `espressif/esp32-camera` | 2.1.9 (pulls `espressif/esp_jpeg` 1.3.2) | `src/idf_component.yml`, `dependencies.lock` |
+| `espressif/mdns` | 1.16.0 | `src/idf_component.yml`, `dependencies.lock` |
+
+`sdkconfig.defaults` holds every setting that differs from ESP-IDF's defaults, with the reason next to it (Wi-Fi
+and lwIP buffers in PSRAM, buffer counts, CPU 240 MHz, the camera's own options). The full `sdkconfig.*` is
+generated at the first build and is not in git.
 
 ## Flash
 
@@ -91,8 +101,19 @@ In PowerShell, from the project folder, with git on the PATH (see Build).
    the cable in.) Run `pio device list` again: the port number can change. Upload again, then press **R** once so
    the new firmware starts.
 
+Flashing the app keeps what is stored in the board's NVS (networks, token, name, settings). `pio run -t erase`
+removes all of it.
+
 The build also writes a merged image for 0x0, `.pio\build\xiao_esp32s3_sense\firmware.factory.bin` (bootloader,
-partition table, OTA data and app). Published `release/` images come with F1.
+partition table, OTA data and app).
+
+## First set-up
+
+1. Open the console (below) and type `wifi add`: the network name and the password, neither shown.
+2. Wait for `NC wifi state=connected ip=...`. The camera is also `vhs-cam-xxxx.local` (mDNS; `xxxx` is the end of
+   its MAC address, see `info`).
+3. Pair the deck: hold **BOOT** for 3 seconds (the LED blinks fast for 60 s), and let the deck send `POST /pair`
+   in that time. It gets the token once; the window then closes. `token show` on the console prints it too.
 
 ## Console
 
@@ -101,167 +122,167 @@ pio device monitor -p COM7
 ```
 
 Opening the monitor does not reset the board (`monitor_dtr = 0`, `monitor_rts = 0`); type `info` to see where it
-is. `Ctrl+C` leaves the monitor. To keep a log for the tables, add `-f log2file`; the monitor writes
-`platformio-device-monitor-*.log` in the project folder (`.gitignore` keeps it out of git):
-
-```powershell
-pio device monitor -p COM7 -f direct -f log2file
-```
-
-Type `help` for the commands:
+is. A program that opens the port with DTR or RTS set (some serial bridges and terminals do) resets the chip on
+this USB port: close such programs, or let one program hold the port and send through it. `Ctrl+C` leaves the
+monitor; `-f log2file` keeps a log for the tables.
 
 | Command | Does |
 |---------|------|
-| `info` | firmware, Wi-Fi state, address, signal, temperature, memory, the stream URLs with the token |
-| `wifi add` | store the home network (see below) |
-| `wifi forget`, `wifi ps none\|min`, `wifi` | erase it; Wi-Fi power save (`none` is the probe's default); state |
-| `sweep [secs=10] [xclk=20] [sizes=all] [q=10,12,15] [fb=2] [warm=1000]` | frame rate for every size x quality x XCLK |
-| `soak [min=10] [size=HD] [q=12] [xclk=20] [every=5]` | camera running; a line every `every` seconds with fps and temperature |
-| `mic [secs=5] [rate=16000]` | microphone level each second (`secs=0`: until `stop`); runs beside the camera |
-| `tcp host=<deck address> [port=5001] [secs=10]` | send to a TCP listener on the deck |
-| `stats every=<s>` / `stats off` | a status line (temperature, memory, signal) every few seconds |
-| `mem`, `stop`, `reboot` | memory line; end what runs; restart |
-| `sd mount [khz=20000] [mode=spi\|sdmmc]`, `sd info`, `sd ls [/]`, `sd umount` | the microSD card (see below) |
-| `sdbench [mib=8] [bs=4096,16384,32768,65536] [src=int\|psram\|both] [read=1]` | sequential write and read speed, per call size and source buffer |
-| `rec [secs=300] [size=HD] [q=12] [xclk=20] [fps=0] [mic=1] [rate=16000] [bs=32768] [ring=2048] [sync=5] [wsrc=int\|psram]` | record JPEG frames and the microphone to the card |
-| `sdsum <file>`, `sdrm <file>\|all` | SHA-256 of a probe file (read back from the card); delete probe files |
+| `info`, `status`, `cam` | state, Wi-Fi, address, temperature, memory; the camera's counters (no secrets) |
+| `wifi add` | store a home network: asks the name and the password, shows neither; up to 3, the strongest in reach is joined |
+| `wifi list`, `wifi forget <slot>\|all`, `scan` | stored slots (no names), forget, which stored slots are in reach |
+| `mode wifi\|ap` | home networks, or always the camera's own network (at the next start) |
+| `ap address <a.b.c.1>`, `ap show` | the own network's address (private ranges only); its name and passphrase |
+| `name <text>` | the camera's name (shown to decks, in mDNS) |
+| `token show`, `token new` | print the token; make a new one (every deck must pair again; a running stream ends) |
+| `pair`, `pair close` | open or close the pairing window, as BOOT held 3 s |
+| `rec start [secs=0] [size=XGA] [q=12] [audio=1]`, `rec stop`, `rec` | record to the card |
+| `sd info`, `sd ls`, `sd umount`, `sdsum <file>`, `sdrm <file>\|all` | the card and the recordings |
+| `stats every=<s>`, `stats off`, `mem [mark]`, `tasks` | a status line every few seconds; memory (`mark`: the minimum counts from now); the least free stack of each task |
+| `cam fault` | test: put the sensor in standby; the watchdog restarts it within about 4 s |
+| `test nojoin`, `test temp <C>\|off`, `test dmafix on\|off` | test hooks: no join at the next start; a fake temperature for the thermal guard; the DMA fix (below) |
+| `stop`, `reboot`, `help` | end streams, recording and downloads; restart |
 
-Sizes: `QVGA VGA SVGA XGA HD SXGA UXGA FHD QXGA` (or `1280x720`), or `all`.
+### Wi-Fi (the network name and password are never shown, stored in git or logged)
 
-### Wi-Fi set-up (the network name and password are never shown, stored in git or logged)
+The firmware has no network compiled in. `wifi add` keeps it in NVS (not encrypted: anyone with the board and a
+USB cable can read the flash). Networks are added only over USB; `POST /settings` refuses them.
 
-The firmware has no network compiled in. Type it once; it is kept in the board's flash (NVS) and survives
-restarts and re-flashing of the app (`pio run -t erase` or `wifi forget` removes it).
+- The camera needs a **2.4 GHz** network. WPA2 and WPA3 personal work.
+- At start it scans and joins the strongest stored network in reach (a hidden one is tried in turn).
+- **Own network (fallback):** with no stored network, or when none was joined in the first 30 s after a start, the
+  camera opens its own network `VHS-CAM-XXXX` (WPA2, a 12-character passphrase made on the board and kept in NVS;
+  `ap show` prints both), at `10.44.0.1` by default, channel 6, at most 2 devices. It runs until the next start;
+  restart the camera to try the home networks again. `mode ap` makes the own network permanent.
+- Once joined, a lost network is joined again by itself (1, 2, 4, 8 s, then every 10 s); the fallback happens
+  only in the first 30 s after a start.
+- Wi-Fi power save is off while a stream runs, and on (min modem) otherwise.
 
-```
-> wifi add
-Typing is not shown at the next two prompts. Enter alone cancels.
-Network name (SSID):          <- type the network name, Enter (nothing appears)
-Name: 9 characters.
-Password:                     <- type the password, Enter (nothing appears)
-Saved. Joining the network: wait for the wifi line that says connected.
-F0 wifi state=connecting
-F0 wifi state=connected ip=192.168.1.57 rssi=-54 ch=6 join_ms=2380 ps=none
-F0 http ip=192.168.1.57 token=...
-  Stream:   http://192.168.1.57/stream?t=...&size=SVGA&q=12
-```
+## The LED
 
-- The board does not echo either prompt, so neither appears on screen or in a monitor log. Use a terminal without
-  local echo (`pio device monitor` has none; in PuTTY leave "Local echo" on Auto/off).
-- Never put the password in a command line, a script, a file or a chat. `tools/f0_table.py` refuses to send `wifi`
-  commands for that reason.
-- The camera needs a **2.4 GHz** network (the ESP32-S3 has no 5 GHz). WPA2 and WPA3 personal work; open networks
-  are not accepted by the prompt.
-- If it fails, the line says why: `hint=network_not_found:...` (name, 2.4 GHz, antenna) or `hint=check_password`.
-  It retries by itself; `wifi add` again to correct it.
+| Pattern | Means |
+|---------|-------|
+| Fast blink | pairing window open |
+| On | a stream or a recording runs (the camera is in use) |
+| Short blinks | joining a network |
+| Slow blink | Wi-Fi is not up (neither joined nor own network) |
+| Off | idle on a network (home or own) |
 
-### HTTP endpoints (after Wi-Fi is up)
+While the card is mounted (recording, downloads, `sd` commands, 15 s after the last use) pin 21 belongs to the
+card and the LED flickers with card traffic.
 
-Each needs the **per-boot token** printed by `info` (`?t=<token>`, or `Authorization: Bearer <token>`), and only
-LAN addresses are served. The token changes at every start. It is a probe safeguard, not the final pairing.
+## HTTP API
 
-| URL | Does |
-|-----|------|
-| `/stream?t=..&size=SVGA&q=12[&xclk=20][&fps=0][&secs=0]` | MJPEG (`multipart/x-mixed-replace`) for a browser, VLC or `curl`; `fps` caps the rate, `secs` ends it; prints `F0 stream` every 5 s and `F0 stream_end` |
-| `/snapshot.jpg?t=..&size=UXGA&q=12` | one JPEG |
-| `/blast?t=..&secs=10` | filler bytes as fast as possible (throughput without the camera) |
+Every endpoint except `GET /` and `POST /pair` needs the token: `Authorization: Bearer <token>` (or `?t=<token>`,
+which lands in browser history and logs: use it only for a browser or VLC). Only LAN addresses are served. A wrong
+token answers `401`; another attempt within 1 s of a failure answers `429`. Errors are JSON:
+`{"error":"<code>","message":"<text>"}`.
 
-| `/sd/list?t=..` | the probe folder on the card, JSON |
-| `/sd/get?t=..&f=rec-0001.vrec` | one probe file, with `Content-Length`; `Range: bytes=N-` resumes (`206`) |
-| `POST /sd/del?t=..&f=rec-0001.vrec` | delete one probe file (`f=all`: every one) |
+| Endpoint | Does |
+|----------|------|
+| `GET /` | a short text: what this is (no state, no token needed) |
+| `GET /info` | id, name, firmware, protocol version, sensor, the sizes with their measured frame rates, the defaults, audio facts |
+| `GET /status` | uptime, temperature (now, max), thermal state and limits, Wi-Fi, camera, microphone, card, memory, pairing, LED, recording, stream |
+| `GET /controls`, `POST /controls` | picture controls with range and value; POST a flat JSON object, e.g. `{"vflip":1,"brightness":1}`: all checked first, all or nothing; kept in NVS |
+| `GET /settings`, `POST /settings` | `name`, `mode`, `ap_address`, `size`, `quality`, `fps_cap`, `mic_rate`, `video_bias_us`; mode and address apply at the next start (`restart_needed`) |
+| `POST /pair` | no token; answers `{"token","id","name"}` once while the pairing window is open, `403` otherwise |
+| `POST /reboot` | restart |
+| `GET /snapshot.jpg[?size=XGA&q=12]` | one JPEG (the next frame of a running stream, or a fresh start with 0.6 s for exposure) |
+| `GET /stream[?size=XGA&q=12&fps=0]` | MJPEG (`multipart/x-mixed-replace`) for a browser, VLC or `curl` |
+| `GET /av[?size=XGA&q=12&fps=0&video=1&audio=1]` | the multiplexed stream for decks ([PROTOCOL.md](PROTOCOL.md)) |
+| `POST /rec/start[?secs=0&size=XGA&q=12&audio=1]`, `POST /rec/stop` | record to the card (`secs=0`: until stopped) |
+| `GET /sd/list` | the recordings, sizes, free space |
+| `GET /sd/get?f=rec-0001.vrec` | one recording; `Range: bytes=N-` (or `N-M`) answers `206` |
+| `POST /sd/del?f=rec-0001.vrec` | delete one (`f=all`: every recording) |
 
-One camera user at a time: a stream, snapshot, sweep, soak or recording gets `409` while another runs.
+Sizes: `QVGA VGA SVGA XGA HD SXGA UXGA FHD QXGA`. Defaults: XGA, quality 12, at most 20 frames per second
+(`fps_cap`; `fps` on a stream lowers it for that client). XCLK is fixed at 20 MHz (24 MHz gives corrupt frames on
+this board).
 
-### microSD recording probe
+**One stream at a time** (`/stream` or `/av`): a second gets `409 busy`. A snapshot or a recording during a stream
+must use the stream's size and quality (else `409 camera_busy`). A stream and a recording together run at XGA or
+smaller; a larger one is refused with `409`. With less than 24 KB of internal memory free a new stream or
+recording is refused with `503 low_memory`.
 
-The Sense board's card slot is wired for SPI: SCK 7, MISO 8, MOSI 9, **CS 21 (the user LED's pin)**. While the
-card is mounted the LED belongs to the card (it flickers with card traffic) and is no camera light.
+## Recording
 
-- `sd mount` mounts the card at 20 MHz. It **never formats**: a card without a FAT file system is reported
-  (`hint=no_fat_filesystem_not_formatting`) and left alone. FAT32 (SDHC) cards were tested; exFAT is not built in.
-- The probe writes only inside `/vhs-netcam-probe/`, and only the names it makes (`rec-NNNN.vrec`, `bench.bin`);
-  `sd ls /` lists the root's names and sizes without opening anything.
-- `rec` writes one `.vrec` file: a 64-byte header, then records of a 24-byte header (type `JPEG`/`PCM `/`END `,
-  size, capture time in microseconds, sequence, aux) and the payload. The layout is in `src/rec.h`. The camera
-  loop copies each frame into a 2 MB PSRAM ring; a writer task copies 32 KB at a time into an internal DMA buffer
-  and writes it to the card, so a slow card write costs ring space, not frames. `F0 rec` lines every 5 s;
-  `F0 rec_end`, `F0 rec_end2` and `F0 rec_sum` (the SHA-256 of what was written) at the end. Recording stops by
-  itself above 70 C.
-- Fetch a recording over Wi-Fi and check it:
-  ```powershell
-  python tools\vrec_fetch.py --host <camera> --token <token> list
-  python tools\vrec_fetch.py --host <camera> --token <token> get rec-0001.vrec --sha256 <sha from rec_sum or sdsum>
-  ```
-- Turn it into a video (ffmpeg on the PATH, or in WSL, for the seek index and for MP4; the MKV itself is written
-  in Python):
-  ```powershell
-  python tools\vrec_convert.py rec-0001.vrec --info      # frames, gaps, audio, the END totals
-  python tools\vrec_convert.py rec-0001.vrec             # rec-0001.mkv: MJPEG + PCM, no re-encoding
-  python tools\vrec_convert.py rec-0001.vrec --mp4       # rec-0001.mp4: H.264 + AAC
-  ```
-- `sd mount mode=sdmmc` tries the S3's SD host in 1-bit mode on the same pins. A card that was used in SPI mode
-  since power-up only answers SPI: unplug the board first.
-
-## The F0 measurements (about 30 minutes with the owner)
-
-Open the monitor with `-f log2file`, then:
-
-1. **Start:** `info` (sensor not yet started; memory at boot), then `wifi add` once.
-2. **Frame rates** (about 6 min): `sweep`. Every size, qualities 10, 12 and 15, XCLK 20 MHz, 10 s each.
-3. **XCLK** (about 4 min): `sweep xclk=10,16,24 q=12 secs=5`.
-4. **Microphone:** `mic secs=10`, talk and clap near the board for a few seconds, then stay quiet.
-5. **Raw TCP to the deck:** on the deck `nc -l 5001 > /dev/null` (traditional netcat: `nc -l -p 5001 > /dev/null`),
-   then on the console `tcp host=<deck address> secs=10`.
-6. **MJPEG stream to the deck**, without decoding cost on the deck:
-   `curl -s -o /dev/null "http://<camera>/stream?t=<token>&size=HD&q=12&secs=30"`; repeat with `size=SVGA` and
-   `size=UXGA`. Also once in a browser on the PC to see the picture. For camera and microphone together, start
-   `mic secs=0` first, then `stop` at the end.
-7. **Heat:** `soak min=10` (camera only), or a 10-minute stream (`&secs=600`) with `stats every=30`.
-8. **Tables:**
-   ```powershell
-   python tools\f0_table.py platformio-device-monitor-XXXX.log          # plain text
-   python tools\f0_table.py platformio-device-monitor-XXXX.log --md     # Markdown for the report
-   python tools\f0_table.py platformio-device-monitor-XXXX.log --csv f0-csv
-   ```
-
-`tools/f0_table.py` can also capture by itself (close the monitor first; it needs pyserial, which PlatformIO's
-Python has):
+Recordings go to `/vhs-netcam/rec-NNNN.vrec` on the card; nothing else on the card is opened or changed. A
+recording needs at least 64 MB free. The camera copies each frame and the sound into a 2 MB PSRAM ring; a writer
+task writes 32 KB at a time and syncs every 5 s, so a slow card write costs ring space, not frames. The console
+prints `NC rec` every 10 s and `NC rec_end` and `NC rec_sum` (SHA-256 of what was written) at the end. Above 70 C
+the recording stops with reason `over_temp`.
 
 ```powershell
-& $env:USERPROFILE\.platformio\penv\Scripts\python.exe tools\f0_table.py --port COM7 --send sweep --until sweep_end --log f0-sweep.log
+$env:VHSNETCAM_TOKEN = '<token>'    # or --token
+python tools\vrec_fetch.py --host <camera> list
+python tools\vrec_fetch.py --host <camera> get rec-0001.vrec --sha256 <sha from rec_sum or sdsum>
+python tools\vrec_convert.py rec-0001.vrec --info      # frames, gaps, audio, the END totals
+python tools\vrec_convert.py rec-0001.vrec             # rec-0001.mkv: MJPEG + PCM, no re-encoding
+python tools\vrec_convert.py rec-0001.vrec --mp4       # H.264 + AAC (ffmpeg on the PATH)
 ```
 
-### What the lines mean
+The `.vrec` layout (64-byte header, then 24-byte record headers and payloads) is in `src/rec.h`; it is unchanged
+since F0.
 
-| Kind | Key fields |
-|------|-----------|
-| `boot` | `fw`, `idf`, `rev`, `flash_mb`, `psram_mb`, `id` (MAC tail), `reset`, `temp` |
-| `sensor` | `ok`, `sensor`, `pid`, `max` (largest size), `init_ms`, memory after the start |
-| `fps` | `fps` (frames per wall second), `fps_ts` (from the frames' own timestamps), `kb_avg/min/max` (KiB per JPEG), `mbps` (the stream's bit rate at that fps), `iv_ms/iv_sd/iv_max` (frame interval, its spread, the longest), `bad` (not a whole JPEG), `wrong` (wrong size), `fails` (no frame), `temp`, `heap_int`, `psram` (KiB free) |
-| `mic` / `mic_end` | `got` (samples that second), `rate_meas`, `rms_dbfs` (DC removed; a full-scale sine is -3.0), `peak_dbfs`, `dc`, `clipped`, `ovf` (DMA overruns), `rd_err` |
-| `tcp`, `blast` (+ `_sec`) | `mbps`, `bytes`, `reason`, `rssi`, `ch`, `ps` |
-| `stream` / `stream_end` | `fps`, `mbps`, `kb_avg`, `grab_ms` (waiting for a frame), `send_ms` / `send_max` (sending one), `rssi`, `temp` |
-| `soak` / `soak_end` | `t`, `fps`, `temp` / `temp_first`, `temp_last`, `temp_max` |
-| `mem` | `heap_int`, `heap_int_min` (lowest since boot), `heap_int_big` (largest block), `psram*` (KiB) |
-| `wifi` | `state`, `reason`, `hint`, `ip`, `rssi`, `ch`, `join_ms` |
+## Robustness
 
-`temp` is the chip's internal sensor (the die), not the case.
+- **Camera watchdog.** No frame for 4 s: the camera is closed and started again (the start resets the sensor).
+  After 3 failures in a row it retries every 30 s (`camera` state `failed`); it never reboots the board by itself.
+  `/av` clients get a `camera` EVENT.
+- **The F0 "no frames until reset" fault** was the camera driver's stop: it frees its DMA channel but leaves the
+  channel selected to the camera with its descriptor list armed. When the next start got another channel (the
+  SD card's SPI bus or a microphone channel had come and gone in between), two channels followed the camera and
+  no frame arrived again until a reset. The firmware clears such a leftover channel before every start and after
+  every stop (`cam` shows `dma=<channel>`). `test dmafix off` brings the old behaviour back for a test. The
+  microphone's channel is also made once at start and kept.
+- **Thermal guard.** 65 C: the frame rate cap is halved. 70 C: the camera pauses (streams stay open with sound;
+  a recording stops). Below 62 C it resumes. Reported in `/status`, as `NC thermal` lines and `/av` EVENTs.
+- **Memory.** Wi-Fi and lwIP buffers live in PSRAM; at least 55 KB internal RAM stayed free in every mode tested
+  (F0: 3 to 8 KB while streaming).
+
+## F1 measurements
+
+Board: XIAO ESP32S3 Sense, OV3660, heat sink, U.FL antenna, Wi-Fi RSSI about -46 dBm, room temperature. XGA
+q12, `fps_cap` 20 (the default), 60 s per mode unless noted. "Min internal RAM" is the lowest free internal heap
+during the mode (`mem mark` before it).
+
+| Mode | Frames/s at the client | Mbit/s | Frames lost | Sound | Min internal RAM | Max chip temp |
+|------|-----------------------|--------|-------------|-------|------------------|---------------|
+| Idle, Wi-Fi joined | - | - | - | - | 130 KB | 46 C |
+| XGA `/stream` (MJPEG) | 18.6 | 4.5 | 0 | - | 100 KB | 55 C |
+| HD `/stream` (MJPEG) | 16.0 | 7.4 | 0 | - | 100 KB | 59 C |
+| XGA `/av`, picture and sound | 18.1 | 4.5 | 0 | 0 samples lost | 100 KB | 59 C |
+| XGA recording with sound | 18.5 (in the file) | 0.57 MB/s to the card | 0 | 0 lost | 63 KB | 51 C |
+| XGA `/av` while recording XGA | 18.7 (stream), 18.5 (file) | 4.6 + 0.57 MB/s | 0 | 0 lost | 55 KB | 61 C |
+| 10-minute soak, XGA `/av` | 19.4 | 4.8 | 0 (15 of 11600 skipped for a newer one) | 0 lost | 95 KB | 63 C |
+
+- With `/av`, a frame reaches the PC about 60-70 ms after its capture (median; 98 ms at the 95th percentile) and
+  sound 15-25 ms after its first sample. The sound clock matches 16000 samples per second to within 0.1 ppm
+  (chunk times within 10 us), and the camera's clock and the PC's differ by about 10 ppm.
+- The camera makes about 27.8 frames per second at XGA and 17.4 at HD; the default cap of 20 gives 18-19.
+- F0 for comparison: 3 to 8 KB internal RAM free while streaming; 63 C after a 10-minute HD stream.
 
 ## Tests
 
 ```powershell
 python tools\run_native_tests.py                       # the pure C code in src/core (gcc, clang or zig cc)
-python -m unittest discover -s tools -p "test_*.py"    # tools/f0_table.py
+python -m unittest discover -s tools -p "test_*.py"    # the Python tools
+python tools\check_cam.py --host <camera> --token-file <file> [--mdns]   # endpoint checks on a board
+python tools\av_client.py --host <camera> --token-file <file> --secs 60 # pulls /av, checks sound and picture timing
 ```
 
 ## Security notes
 
-- No credentials in the source, the repository or the binary. The network is typed over USB and kept in NVS
-  (not encrypted: anyone with the board and a USB cable can read the flash).
-- The probe's HTTP server answers LAN addresses only and needs the per-boot token; there is no TLS. A token in a URL
-  lands in browser history: it dies at the next restart.
-- The LED is on whenever the camera runs.
+- No credentials in the source, the repository or the binary. Networks are typed over USB and kept in NVS (not
+  encrypted).
+- The token is 128 random bits made on the board at the first start (the hardware random source, with its
+  extra entropy source switched on before Wi-Fi starts) and kept in NVS. It is given over the network only by `POST /pair` while the BOOT button's
+  60-second window is open, once. `token new` replaces it.
+- There is no TLS: anyone on the same network who can see the traffic can read the token and the pictures. Use a
+  network you trust, or the camera's own network.
+- A token in a URL (`?t=`) lands in browser history and logs.
+- The LED is on whenever a stream or a recording runs.
 
 ## Licence
 
-MIT (see `LICENSE`). The dependencies keep theirs: ESP-IDF and `esp32-camera` are Apache-2.0.
+MIT (see `LICENSE`). The dependencies keep theirs: ESP-IDF, `esp32-camera` and `mdns` are Apache-2.0.

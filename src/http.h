@@ -1,18 +1,19 @@
-// The probe's HTTP server: /stream (MJPEG), /snapshot.jpg and /blast.
-// Every request but "/" needs the per-boot token (?t=... or a Bearer header),
-// and only private (LAN) addresses are served.
+// The HTTP API on port 80 (see README.md and PROTOCOL.md). Every endpoint but
+// "/" and POST /pair needs the token (Authorization: Bearer <token>, or
+// ?t=<token> for plain viewers); only private (LAN) addresses are served, and
+// failed attempts are limited to one a second.
 #pragma once
+
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Called by the Wi-Fi code: starts the server once and prints the addresses.
-void http_on_connected(void);
-void http_on_disconnected(void);
-// Prints the URLs with the token (the "info" command).
-void http_print_urls(void);
-// Ends a running stream or blast.
+void http_start(void);
+// Prints the addresses with the token (the console's "token show" and "info").
+void http_print_urls(bool with_token);
+// Ends a running stream or download.
 void http_stop_all(void);
 
 #ifdef __cplusplus

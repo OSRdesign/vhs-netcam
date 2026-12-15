@@ -32,7 +32,7 @@ void rep_begin(rep_t *r, char *buf, size_t cap, const char *kind)
     if (cap > 0) {
         buf[0] = '\0';
     }
-    append(r, "F0 %s", kind);
+    append(r, REP_PREFIX " %s", kind);
 }
 
 void rep_str(rep_t *r, const char *key, const char *val)

@@ -186,7 +186,7 @@ static void test_report(void)
     rep_fix(&r, "temp", NAN, 1);
     rep_str(&r, "note", "two words=bad");
     rep_str(&r, "empty", "");
-    CHECK_STR(rep_line(&r), "F0 fps size=HD q=12 fps=14.99 temp=- note=two_words_bad empty=-");
+    CHECK_STR(rep_line(&r), "NC fps size=HD q=12 fps=14.99 temp=- note=two_words_bad empty=-");
     CHECK(!r.truncated);
 
     // A too-small buffer keeps whole fields only.
@@ -195,7 +195,7 @@ static void test_report(void)
     rep_int(&r, "heap_int", 123456);
     rep_int(&r, "psram", 7000);
     CHECK(r.truncated);
-    CHECK_STR(rep_line(&r), "F0 mem heap_int=123456");
+    CHECK_STR(rep_line(&r), "NC mem heap_int=123456");
 }
 
 static void test_stats(void)

@@ -1,8 +1,8 @@
-// Board pins and probe defaults: Seeed XIAO ESP32S3 Sense.
+// Board pins and firmware defaults: Seeed XIAO ESP32S3 Sense.
 #pragma once
 
 #define FW_NAME "vhs-netcam"
-#define F0_PROTO 1          // version of the "F0 ..." line format
+#define REPORT_PROTO 2      // version of the console's "NC ..." line format (the F0 probe was 1)
 
 // Camera connector (Seeed's pin map; the same as CAMERA_MODEL_XIAO_ESP32S3 in
 // Espressif's Arduino CameraWebServer example). No power-down or reset line.
@@ -27,9 +27,13 @@
 #define MIC_PIN_CLK    42
 #define MIC_PIN_DATA   41
 
+// BOOT button (GPIO0, low when pressed). Held at a reset it enters the ROM
+// download mode; while the firmware runs it opens the pairing window.
+#define BTN_PIN        0
+
 // User LED, lit when the pin is low. Shared with the microSD card's CS: while
 // the card is mounted the SPI driver owns the pin and the LED shows card
-// traffic (lit while CS is low), not the camera.
+// traffic (lit while CS is low), not the patterns.
 #define LED_PIN        21
 
 // microSD slot on the Sense board, SPI mode (Seeed's pin map; J3 bridged as
@@ -39,19 +43,48 @@
 #define SD_PIN_MOSI    9
 #define SD_PIN_CS      21
 #define SD_MOUNT_POINT "/sd"
-// The only folder the probe writes to; files outside it are never opened for
-// writing, renamed or deleted.
-#define SD_PROBE_DIR   "vhs-netcam-probe"
-#define SD_TEMP_LIMIT  70.0f  // C: recordings and benchmarks stop above this
+#define SD_KHZ         20000  // F0b: 26 and 40 MHz failed with the tested card
+// The only folder the firmware writes to; files outside it are never opened,
+// renamed or deleted (the F0 probe's folder vhs-netcam-probe is left alone).
+#define SD_REC_DIR     "vhs-netcam"
+#define SD_IDLE_UNMOUNT_S 15  // the card is unmounted this long after its last use
 
-// Probe defaults (each one can be changed per command)
-#define DEF_XCLK_MHZ   20
+// Camera. F0 measured XCLK 24 MHz giving corrupt JPEGs (10x the size, bad
+// data): the firmware never uses it. 20 MHz is the fastest clean clock.
+#define CAM_XCLK_MHZ   20
+#define CAM_FB_COUNT   2
+#define CAM_SLOTS      4      // PSRAM frame slots shared by the stream, the recorder and snapshots
+#define CAM_WATCHDOG_RETRY_S 30   // after a failed restart, try again this often
+
+// Defaults (settings can change them; see store.h)
+#define DEF_SIZE       "XGA"  // 1024x768, binned: 27.8 fps, about 31 KB a frame at q12 (F0)
 #define DEF_QUALITY    12
-#define DEF_FB_COUNT   2
-#define DEF_SWEEP_SECS 10
-#define DEF_WARM_MS    1000
+#define DEF_FPS_CAP    20     // N4: "fastest up to 20 fps"
 #define DEF_MIC_RATE   16000
-#define DEF_REPORT_S   5      // soak and stream report period
+#define DEF_AP_ADDR    "10.44.0.1"   // N14
+#define DEF_FALLBACK_S 30     // N9: own network when no stored network joined within this
+#define AP_MAX_CLIENTS 2
+#define WIFI_SLOTS     3      // stored home networks
 
-// Settings kept in flash (NVS namespace). Only the Wi-Fi network is stored.
+// Streaming while recording: allowed up to this size (F1 board test: RAM and card speed).
+#define REC_STREAM_MAX_SIZE "XGA"
+// Streams and recordings are refused below this much free internal RAM.
+#define MIN_FREE_INTERNAL (24 * 1024)
+
+// Thermal guard (the chip's own sensor). Throttle halves the frame-rate cap;
+// pause stops the camera (streams keep sound, a recording ends) until resume.
+#define TH_THROTTLE_C  65.0f
+#define TH_PAUSE_C     70.0f
+#define TH_RESUME_C    62.0f
+#define TH_HYST_C      3.0f
+
+// Pairing (report 066, 5.2)
+#define PAIR_HOLD_MS   3000
+#define PAIR_WINDOW_MS 60000
+
+// /av stream
+#define AV_AUDIO_RING_CHUNKS 64     // 2 s of 512-sample chunks
+#define AV_SEND_TIMEOUT_S 3         // a send blocked this long ends the client
+
+// Settings kept in flash (NVS namespace).
 #define NVS_NS         "vhsnetcam"

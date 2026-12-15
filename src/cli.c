@@ -1,46 +1,49 @@
 #include "cli.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "args.h"
+#include "av.h"
 #include "cam.h"
 #include "config.h"
 #include "esp_app_desc.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "health.h"
 #include "http.h"
 #include "lineedit.h"
 #include "mic.h"
-#include "net.h"
-#include "netperf.h"
+#include "netrules.h"
 #include "out.h"
-#include "probe.h"
+#include "pair.h"
 #include "rec.h"
 #include "sd.h"
+#include "store.h"
 #include "sysinfo.h"
+#include "wifi.h"
 
 static void help(void)
 {
-    out_msg("Commands (options are key=value, lists are comma-separated):");
-    out_msg("  info                       firmware, Wi-Fi, temperature, the stream URLs");
-    out_msg("  wifi add                   store the home network (asks name and password, shows neither)");
-    out_msg("  wifi forget | wifi ps none|min | wifi");
-    out_msg("  sweep [secs=10] [xclk=20] [sizes=all] [q=10,12,15] [fb=2] [warm=1000]");
-    out_msg("                             frame rate per size, quality and XCLK (MHz)");
-    out_msg("  soak [min=10] [size=HD] [q=12] [xclk=20] [every=5]   camera running, temperature trend");
-    out_msg("  mic [secs=5] [rate=16000]  microphone level each second (secs=0: until stop)");
-    out_msg("  tcp host=<deck address> [port=5001] [secs=10]   send to 'nc -l 5001 > /dev/null'");
-    out_msg("  stats every=<s> | stats off   a status line every few seconds");
-    out_msg("  sd mount [khz=20000] [mode=spi|sdmmc] | sd info | sd ls [/] | sd umount   microSD (never formatted)");
-    out_msg("  sdbench [mib=8] [bs=4096,16384,32768,65536] [src=int|psram|both] [read=1]");
-    out_msg("  rec [secs=300] [size=HD] [q=12] [xclk=20] [fb=2] [fps=0] [mic=1] [rate=16000]");
-    out_msg("      [bs=32768] [ring=2048] [sync=5] [wsrc=int|psram]   record to /" SD_PROBE_DIR "/");
-    out_msg("  sdsum <file> | sdrm <file>|all   SHA-256 of / delete a probe file");
-    out_msg("  mem | stop | reboot | help");
-    out_msg("Sizes: QVGA VGA SVGA XGA HD SXGA UXGA FHD QXGA (or 1280x720), all");
+    out_msg("Commands (options are key=value):");
+    out_msg("  info | status              the camera's state (no secrets)");
+    out_msg("  wifi add                   store a home network (asks name and password, shows neither)");
+    out_msg("  wifi list | wifi forget <slot>|all | scan   stored slots, and which are in range");
+    out_msg("  mode wifi|ap               home networks or the camera's own network (at the next start)");
+    out_msg("  ap address <a.b.c.1> | ap show   the own network's address; its name and passphrase");
+    out_msg("  name <text>                the camera's name");
+    out_msg("  token show | token new     the pairing token (new: every paired deck must pair again)");
+    out_msg("  pair | pair close          open / close the pairing window (as BOOT held 3 s)");
+    out_msg("  rec start [secs=0] [size=XGA] [q=12] [audio=1] | rec stop | rec");
+    out_msg("  sd info | sd ls | sd umount | sdsum <file> | sdrm <file>|all   recordings on the card");
+    out_msg("  stats every=<s> | stats off | mem [mark] | tasks   memory, temperature, stack headroom");
+    out_msg("  cam | cam fault            camera state; fault: stop the sensor to test the watchdog");
+    out_msg("  test nojoin | test temp <C>|off | test dmafix on|off   test hooks");
+    out_msg("  stop | reboot | help");
 }
 
 static void bad_option(const char *word)
@@ -48,51 +51,60 @@ static void bad_option(const char *word)
     out_msg("Not understood: %s (type help)", word);
 }
 
-static bool check_keys(int argc, char **argv, const char *const *keys)
-{
-    const char *bad = NULL;
-    if (!args_check_keys(argc, argv, 1, keys, &bad)) {
-        bad_option(bad);
-        return false;
-    }
-    return true;
-}
-
-// Reads an optional integer option; false (and a message) when it is bad.
-static bool opt_int(int argc, char **argv, const char *key, long min, long max, long *val)
-{
-    const char *s = args_get(argc, argv, 1, key);
-    if (!s) {
-        return true;
-    }
-    if (!args_int(s, min, max, val)) {
-        out_msg("%s must be a whole number from %ld to %ld", key, min, max);
-        return false;
-    }
-    return true;
-}
-
-static void info(void)
+static void cmd_info(void)
 {
     char buf[REP_LINE_MAX];
     rep_t r;
     rep_begin(&r, buf, sizeof(buf), "info");
     rep_str(&r, "fw", esp_app_get_description()->version);
     rep_str(&r, "id", si_id());
-    rep_str(&r, "wifi", net_has_network() ? "stored" : "none");
-    rep_str(&r, "state", net_connected() ? "connected" : "offline");
-    rep_str(&r, "ip", net_ip());
-    rep_int(&r, "rssi", net_rssi());
-    rep_int(&r, "ch", net_channel());
-    rep_str(&r, "ps", net_power_save());
-    rep_str(&r, "cam", cam_owner());
-    rep_int(&r, "mic", mic_running() ? 1 : 0);
-    rep_int(&r, "sd", sd_mounted() ? 1 : 0);
+    rep_str(&r, "mode", store()->mode_ap ? "ap" : "wifi");
+    rep_str(&r, "wifi", wifi_state_name());
+    rep_int(&r, "networks", store_wifi_count());
+    rep_str(&r, "ip", wifi_ip());
+    rep_str(&r, "host", wifi_hostname());
+    rep_int(&r, "rssi", wifi_rssi());
+    rep_int(&r, "ch", wifi_channel());
+    rep_str(&r, "ps", wifi_power_save());
+    rep_str(&r, "sensor", cam_sensor_name());
+    rep_int(&r, "mic", mic_ok() ? 1 : 0);
+    rep_int(&r, "stream", av_busy() ? 1 : 0);
     rep_int(&r, "rec", rec_running() ? 1 : 0);
+    rep_str(&r, "thermal", th_name(health_thermal()));
     si_rep_temp_up(&r);
     out_emit(&r);
+    char name[33];
+    store_name(name, sizeof(name));
+    out_msg("Name: %s", name);
     si_emit_mem("info");
-    http_print_urls();
+    http_print_urls(false);
+}
+
+static void cmd_cam(void)
+{
+    cam_status_t cs;
+    cam_status(&cs);
+    char users[32];
+    char buf[REP_LINE_MAX];
+    rep_t r;
+    rep_begin(&r, buf, sizeof(buf), "cam");
+    rep_str(&r, "state", cam_state_name(cs.state));
+    rep_str(&r, "sensor", cs.sensor);
+    rep_str(&r, "size", F0_SIZES[cs.size].name);
+    rep_int(&r, "q", cs.quality);
+    rep_fix(&r, "fps", cs.fps, 2);
+    rep_fix(&r, "kb_avg", cs.kb_avg, 1);
+    rep_fix(&r, "cap_now", cs.fps_cap_eff, 1);
+    rep_str(&r, "users", cam_users_text(cs.users, users, sizeof(users)));
+    rep_int(&r, "frames", cs.frames);
+    rep_int(&r, "dropped", cs.dropped);
+    rep_int(&r, "bad", cs.bad);
+    rep_int(&r, "timeouts", cs.timeouts);
+    rep_int(&r, "restarts", cs.restarts);
+    char ch[16];
+    rep_str(&r, "dma", cam_dma_channels(ch, sizeof(ch)));
+    rep_int(&r, "dma_cleared", cam_stale_cleared());
+    out_emit(&r);
 }
 
 // WPA2/WPA3 personal: 8 to 63 characters, or a raw 256-bit key in 64 hex digits.
@@ -117,6 +129,11 @@ static void wifi_add(void)
 {
     // Neither the name nor the password is echoed, printed or logged: a
     // captured console log must never hold them.
+    int slot = store_wifi_free_slot();
+    if (slot < 0) {
+        out_msg("All %d slots are used: wifi forget <slot> first (wifi list).", WIFI_SLOTS);
+        return;
+    }
     char ssid[LE_MAX + 1];
     char pass[LE_MAX + 1];
     out_msg("Typing is not shown at the next two prompts. Enter alone cancels.");
@@ -143,8 +160,14 @@ static void wifi_add(void)
     }
     if (!password_ok(pass)) {
         out_msg("A Wi-Fi password has 8 to 63 characters. Nothing saved.");
-    } else if (net_save(ssid, pass)) {
-        out_msg("Saved. Joining the network: wait for the wifi line that says connected.");
+    } else if (store_wifi_set(slot, ssid, pass)) {
+        out_msg("Saved in slot %d.", slot);
+        if (wifi_state() == WIFI_ST_AP) {
+            out_msg("The camera's own network runs: the network is used at the next start (reboot).");
+        } else {
+            out_msg("Joining: wait for the wifi line that says connected.");
+            wifi_networks_changed();
+        }
     } else {
         out_msg("Could not save to flash.");
     }
@@ -152,315 +175,279 @@ static void wifi_add(void)
     secure_zero(pass, sizeof(pass));
 }
 
+static void wifi_list(void)
+{
+    char buf[REP_LINE_MAX];
+    rep_t r;
+    rep_begin(&r, buf, sizeof(buf), "wifi_list");
+    for (int i = 0; i < WIFI_SLOTS; i++) {
+        char key[8];
+        snprintf(key, sizeof(key), "slot%d", i);
+        rep_str(&r, key, !store_wifi_used(i) ? "empty" : (wifi_joined_slot() == i ? "joined" : "stored"));
+    }
+    out_emit(&r);
+    out_msg("Names are not shown. scan tells which stored slots are in range.");
+}
+
 static void cmd_wifi(int argc, char **argv)
 {
-    if (argc == 1) {
-        info();
-        return;
-    }
-    if (strcmp(argv[1], "add") == 0 && argc == 2) {
+    if (argc == 1 || (argc == 2 && strcmp(argv[1], "list") == 0)) {
+        wifi_list();
+    } else if (strcmp(argv[1], "add") == 0 && argc == 2) {
         wifi_add();
-    } else if (strcmp(argv[1], "forget") == 0 && argc == 2) {
-        net_forget();
-        out_msg("The stored network is erased.");
-    } else if (strcmp(argv[1], "ps") == 0 && argc == 3) {
-        if (net_set_power_save(argv[2])) {
-            out_msg("Wi-Fi power save: %s", net_power_save());
-        } else {
-            out_msg("wifi ps none | wifi ps min");
-        }
     } else if (strcmp(argv[1], "add") == 0) {
         out_msg("Type 'wifi add' alone: the name is asked next, so it is not shown.");
+    } else if (strcmp(argv[1], "forget") == 0 && argc == 3) {
+        long slot;
+        if (strcmp(argv[2], "all") == 0) {
+            for (int i = 0; i < WIFI_SLOTS; i++) {
+                store_wifi_erase(i);
+            }
+            out_msg("Every stored network is erased.");
+        } else if (args_int(argv[2], 0, WIFI_SLOTS - 1, &slot)) {
+            store_wifi_erase((int)slot);
+            out_msg("Slot %ld is erased.", slot);
+        } else {
+            out_msg("wifi forget <0-%d>|all", WIFI_SLOTS - 1);
+            return;
+        }
+        wifi_networks_changed();
     } else {
         bad_option(argv[1]);
     }
 }
 
-static void cmd_sweep(int argc, char **argv)
+static void cmd_mode(int argc, char **argv)
 {
-    static const char *const keys[] = {"secs", "xclk", "sizes", "q", "fb", "warm", NULL};
-    if (!check_keys(argc, argv, keys)) {
+    if (argc != 2 || (strcmp(argv[1], "wifi") != 0 && strcmp(argv[1], "ap") != 0)) {
+        out_msg("mode wifi | mode ap   (now: %s, running: %s)", store()->mode_ap ? "ap" : "wifi",
+                wifi_active_mode());
         return;
     }
-    sweep_args_t a = {.secs = DEF_SWEEP_SECS, .warm_ms = DEF_WARM_MS, .fb = DEF_FB_COUNT};
-    a.xclk[0] = DEF_XCLK_MHZ;
-    a.n_xclk = 1;
-    a.q[0] = 10;
-    a.q[1] = 12;
-    a.q[2] = 15;
-    a.n_q = 3;
-    a.n_sizes = f0_size_list("all", a.sizes, SWEEP_MAX_LIST);
+    store()->mode_ap = strcmp(argv[1], "ap") == 0;
+    store_save();
+    out_msg("Mode %s is stored. It applies at the next start (reboot).", argv[1]);
+}
 
-    long v = a.secs;
-    if (!opt_int(argc, argv, "secs", 1, 600, &v)) {
-        return;
-    }
-    a.secs = (int)v;
-    v = a.warm_ms;
-    if (!opt_int(argc, argv, "warm", 0, 10000, &v)) {
-        return;
-    }
-    a.warm_ms = (int)v;
-    v = a.fb;
-    if (!opt_int(argc, argv, "fb", 1, 3, &v)) {
-        return;
-    }
-    a.fb = (int)v;
-    const char *s;
-    if ((s = args_get(argc, argv, 1, "xclk")) &&
-        (a.n_xclk = args_int_list(s, 5, 40, a.xclk, SWEEP_MAX_LIST)) < 0) {
-        out_msg("xclk: MHz from 5 to 40, e.g. xclk=10,16,20");
-        return;
-    }
-    if ((s = args_get(argc, argv, 1, "q")) && (a.n_q = args_int_list(s, 0, 63, a.q, SWEEP_MAX_LIST)) < 0) {
-        out_msg("q: JPEG quality from 0 to 63 (lower is better), e.g. q=10,12,15");
-        return;
-    }
-    if ((s = args_get(argc, argv, 1, "sizes")) && (a.n_sizes = f0_size_list(s, a.sizes, SWEEP_MAX_LIST)) < 0) {
-        out_msg("sizes: QVGA VGA SVGA XGA HD SXGA UXGA FHD QXGA or all, e.g. sizes=VGA,HD");
-        return;
-    }
-    if (!probe_start_sweep(&a)) {
-        out_msg("The camera is in use (%s). Type stop first.", cam_owner());
+static void cmd_ap(int argc, char **argv)
+{
+    if (argc == 3 && strcmp(argv[1], "address") == 0) {
+        uint32_t a;
+        if (!ipv4_parse(argv[2], &a) || !ap_address_ok(a)) {
+            out_msg("A private address such as 10.44.0.1 (the camera's own network is a /24).");
+            return;
+        }
+        store()->ap_addr = a;
+        store_save();
+        out_msg("Stored. It applies at the next start (reboot).");
+    } else if (argc == 2 && strcmp(argv[1], "show") == 0) {
+        uint32_t a = store()->ap_addr;
+        out_msg("Own network: %s, passphrase %s, address %u.%u.%u.%u", wifi_ap_ssid(), store()->ap_pass,
+                (unsigned)(a >> 24), (unsigned)((a >> 16) & 255), (unsigned)((a >> 8) & 255), (unsigned)(a & 255));
+    } else {
+        out_msg("ap address <a.b.c.1> | ap show");
     }
 }
 
-static void cmd_soak(int argc, char **argv)
+static void cmd_name(const char *rest)
 {
-    static const char *const keys[] = {"min", "size", "q", "xclk", "every", "fb", NULL};
-    if (!check_keys(argc, argv, keys)) {
+    while (*rest == ' ' || *rest == '\t') {
+        rest++;
+    }
+    if (!*rest) {
+        char name[33];
+        store_name(name, sizeof(name));
+        out_msg("Name: %s", name);
         return;
     }
-    soak_args_t a = {.minutes = 10, .size = f0_size_find("HD"), .q = DEF_QUALITY, .xclk = DEF_XCLK_MHZ,
-                     .fb = DEF_FB_COUNT, .every = DEF_REPORT_S};
-    long v;
-    v = a.minutes;
-    if (!opt_int(argc, argv, "min", 1, 240, &v)) {
+    if (!store_set_name(rest)) {
+        out_msg("A name has 1 to 32 bytes of UTF-8 text without control characters.");
         return;
     }
-    a.minutes = (int)v;
-    v = a.q;
-    if (!opt_int(argc, argv, "q", 0, 63, &v)) {
+    wifi_name_changed();
+    out_msg("Name stored.");
+}
+
+static void cmd_token(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "show") == 0) {
+        char token[33];
+        store_token(token);
+        char buf[REP_LINE_MAX];
+        rep_t r;
+        rep_begin(&r, buf, sizeof(buf), "token");
+        rep_str(&r, "token", token);
+        out_emit(&r);
+        secure_zero(token, sizeof(token));
+        http_print_urls(true);
+    } else if (argc == 2 && strcmp(argv[1], "new") == 0) {
+        store_new_token();
+        av_stop("token_changed");
+        out_msg("A new token is stored. Paired decks must pair again (token show prints it).");
+    } else {
+        out_msg("token show | token new");
+    }
+}
+
+static bool opt_int(int argc, char **argv, int from, const char *key, long min, long max, long *val)
+{
+    const char *s = args_get(argc, argv, from, key);
+    if (!s) {
+        return true;
+    }
+    if (!args_int(s, min, max, val)) {
+        out_msg("%s must be a whole number from %ld to %ld", key, min, max);
+        return false;
+    }
+    return true;
+}
+
+static void cmd_rec(int argc, char **argv)
+{
+    if (argc == 1) {
+        char buf[1024];
+        jw_t w;
+        jw_init(&w, buf, sizeof(buf));
+        jw_obj(&w, NULL);
+        rec_status_json(&w);
+        jw_obj_end(&w);
+        const char *j = jw_done(&w);
+        out_msg("%s", j ? j : "-");
         return;
     }
-    a.q = (int)v;
-    v = a.xclk;
-    if (!opt_int(argc, argv, "xclk", 5, 40, &v)) {
+    if (strcmp(argv[1], "stop") == 0) {
+        if (!rec_running()) {
+            out_msg("No recording runs.");
+        }
+        rec_stop();
         return;
     }
-    a.xclk = (int)v;
-    v = a.every;
-    if (!opt_int(argc, argv, "every", 1, 600, &v)) {
+    if (strcmp(argv[1], "start") != 0) {
+        bad_option(argv[1]);
         return;
     }
-    a.every = (int)v;
-    v = a.fb;
-    if (!opt_int(argc, argv, "fb", 1, 3, &v)) {
+    static const char *const keys[] = {"secs", "size", "q", "audio", NULL};
+    const char *bad = NULL;
+    if (!args_check_keys(argc, argv, 2, keys, &bad)) {
+        bad_option(bad);
         return;
     }
-    a.fb = (int)v;
-    const char *s = args_get(argc, argv, 1, "size");
-    if (s && (a.size = f0_size_find(s)) < 0) {
+    rec_opts_t o = {.secs = 0, .size = -1, .quality = -1, .audio = true};
+    long v = 0;
+    if (!opt_int(argc, argv, 2, "secs", 0, 86400, &v)) {
+        return;
+    }
+    o.secs = (int)v;
+    v = -1;
+    if (!opt_int(argc, argv, 2, "q", 4, 63, &v)) {
+        return;
+    }
+    o.quality = (int)v;
+    v = 1;
+    if (!opt_int(argc, argv, 2, "audio", 0, 1, &v)) {
+        return;
+    }
+    o.audio = v != 0;
+    const char *s = args_get(argc, argv, 2, "size");
+    if (s && (o.size = f0_size_find(s)) < 0) {
         out_msg("size: QVGA VGA SVGA XGA HD SXGA UXGA FHD QXGA");
         return;
     }
-    if (!probe_start_soak(&a)) {
-        out_msg("The camera is in use (%s). Type stop first.", cam_owner());
+    char name[16];
+    rec_refusal_t why;
+    if (rec_start(&o, name, sizeof(name), &why)) {
+        out_msg("Recording to /%s/%s.", SD_REC_DIR, name);
+    } else {
+        out_msg("Not started (%s): %s", why.code, why.message);
     }
 }
 
-static void cmd_mic(int argc, char **argv)
+static void cmd_sd(int argc, char **argv)
 {
-    static const char *const keys[] = {"secs", "rate", NULL};
-    if (!check_keys(argc, argv, keys)) {
-        return;
-    }
-    long secs = 5, rate = DEF_MIC_RATE;
-    if (!opt_int(argc, argv, "secs", 0, 3600, &secs) || !opt_int(argc, argv, "rate", 8000, 48000, &rate)) {
-        return;
-    }
-    if (!mic_start((int)secs, (int)rate)) {
-        out_msg("The microphone check already runs. Type stop first.");
-    }
-}
-
-static void cmd_tcp(int argc, char **argv)
-{
-    static const char *const keys[] = {"host", "port", "secs", NULL};
-    if (!check_keys(argc, argv, keys)) {
-        return;
-    }
-    const char *host = args_get(argc, argv, 1, "host");
-    long port = 5001, secs = 10;
-    if (!host) {
-        out_msg("tcp host=<the deck's address> [port=5001] [secs=10]");
-        return;
-    }
-    if (!opt_int(argc, argv, "port", 1, 65535, &port) || !opt_int(argc, argv, "secs", 1, 120, &secs)) {
-        return;
-    }
-    if (!net_connected()) {
-        out_msg("Wi-Fi is not connected.");
-        return;
-    }
-    if (!netperf_tcp_start(host, (int)port, (int)secs)) {
-        out_msg("Not started: an IPv4 address is needed, and only one tcp test at a time.");
+    if (argc == 2 && strcmp(argv[1], "info") == 0) {
+        sd_emit_info();
+    } else if (argc == 2 && strcmp(argv[1], "ls") == 0) {
+        sd_list();
+    } else if (argc == 2 && strcmp(argv[1], "umount") == 0) {
+        if (!sd_mounted()) {
+            out_msg("The card is not mounted.");
+        } else if (!sd_unmount_now()) {
+            out_msg("The card is in use (a recording, a download or a checksum).");
+        }
+    } else {
+        out_msg("sd info | sd ls | sd umount");
     }
 }
 
 static void cmd_stats(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "off") == 0) {
-        si_stats_every(0);
+        health_stats_every(0);
         return;
     }
-    static const char *const keys[] = {"every", NULL};
-    long every = DEF_REPORT_S;
-    if (!check_keys(argc, argv, keys) || !opt_int(argc, argv, "every", 1, 3600, &every)) {
+    long every = 0;
+    const char *s = args_get(argc, argv, 1, "every");
+    if (argc != 2 || !s || !args_int(s, 1, 3600, &every)) {
+        out_msg("stats every=<seconds> | stats off");
         return;
     }
-    si_stats_every((int)every);
+    health_stats_every((int)every);
 }
 
-
-static void cmd_sd(int argc, char **argv)
+static void cmd_test(int argc, char **argv)
 {
-    if (argc < 2 || strcmp(argv[1], "info") == 0) {
-        sd_emit_info();
-        return;
-    }
-    if (strcmp(argv[1], "mount") == 0) {
-        static const char *const keys[] = {"khz", "mode", NULL};
-        const char *bad = NULL;
-        if (!args_check_keys(argc, argv, 2, keys, &bad)) {
-            bad_option(bad);
+    if (argc == 2 && strcmp(argv[1], "nojoin") == 0) {
+        if (wifi_test_nojoin()) {
+            out_msg("Test: at the next start (reboot) no network is joined; the own network follows after %d s.",
+                    DEF_FALLBACK_S);
+        } else {
+            out_msg("Could not store the test flag.");
+        }
+    } else if (argc == 3 && strcmp(argv[1], "temp") == 0) {
+        if (strcmp(argv[2], "off") == 0) {
+            health_fake_temp(NAN);
+            out_msg("Test: the chip's sensor again.");
             return;
         }
-        long khz = 20000;
-        const char *v = args_get(argc, argv, 2, "khz");
-        if (v && !args_int(v, 400, 40000, &khz)) {
-            out_msg("khz: 400 to 40000");
+        long c;
+        if (!args_int(argv[2], 0, 120, &c)) {
+            out_msg("test temp <0-120>|off");
             return;
         }
-        const char *mode = args_get(argc, argv, 2, "mode");
-        if (mode && strcmp(mode, "spi") != 0 && strcmp(mode, "sdmmc") != 0) {
-            out_msg("mode: spi or sdmmc");
-            return;
-        }
-        sd_mount_mode((int)khz, mode && strcmp(mode, "sdmmc") == 0);
-    } else if (strcmp(argv[1], "umount") == 0 || strcmp(argv[1], "unmount") == 0) {
-        sd_unmount();
-    } else if (strcmp(argv[1], "ls") == 0) {
-        sd_list(argc >= 3 && strcmp(argv[2], "/") == 0);
+        health_fake_temp((float)c);
+        out_msg("Test: the thermal guard reads %ld C.", c);
+    } else if (argc == 3 && strcmp(argv[1], "dmafix") == 0 &&
+               (strcmp(argv[2], "on") == 0 || strcmp(argv[2], "off") == 0)) {
+        cam_debug_dma_fix(strcmp(argv[2], "on") == 0);
+        out_msg("Test: the camera's stale DMA channel is %s after a stop.",
+                strcmp(argv[2], "on") == 0 ? "cleared" : "left in place (as in F0)");
     } else {
-        bad_option(argv[1]);
+        out_msg("test nojoin | test temp <C>|off | test dmafix on|off");
     }
 }
 
-static void cmd_sdbench(int argc, char **argv)
+// The least free stack each task has had (bytes); a low number means its stack
+// is too small.
+static void cmd_tasks(void)
 {
-    static const char *const keys[] = {"mib", "bs", "src", "read", NULL};
-    if (!check_keys(argc, argv, keys)) {
-        return;
-    }
-    sdbench_args_t a = {.mib = 8, .n_bs = 4, .src_int = true, .src_psram = false, .read = true};
-    a.bs[0] = 4096;
-    a.bs[1] = 16384;
-    a.bs[2] = 32768;
-    a.bs[3] = 65536;
-    long v = a.mib;
-    if (!opt_int(argc, argv, "mib", 1, 1024, &v)) {
-        return;
-    }
-    a.mib = (int)v;
-    v = 1;
-    if (!opt_int(argc, argv, "read", 0, 1, &v)) {
-        return;
-    }
-    a.read = v != 0;
-    const char *s;
-    if ((s = args_get(argc, argv, 1, "bs")) && (a.n_bs = args_int_list(s, 512, 262144, a.bs, 8)) < 0) {
-        out_msg("bs: bytes per call, 512 to 262144, e.g. bs=4096,32768");
-        return;
-    }
-    if ((s = args_get(argc, argv, 1, "src"))) {
-        a.src_int = strcmp(s, "int") == 0 || strcmp(s, "both") == 0;
-        a.src_psram = strcmp(s, "psram") == 0 || strcmp(s, "both") == 0;
-        if (!a.src_int && !a.src_psram) {
-            out_msg("src: int, psram or both");
-            return;
+    static const char *const names[] = {"httpd", "av", "cam", "mic", "wifi", "health", "rec", "recw",
+                                        "sdidle", "sdget", "sdsum", "button", "led", "main"};
+    char buf[REP_LINE_MAX];
+    rep_t r;
+    rep_begin(&r, buf, sizeof(buf), "stacks");
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        TaskHandle_t h = xTaskGetHandle(names[i]);
+        if (h) {
+            rep_int(&r, names[i], (long long)uxTaskGetStackHighWaterMark(h));
         }
     }
-    if (!sd_bench_start(&a)) {
-        out_msg("Not started: mount the card first, and only one card job (no recording) at a time.");
-    }
-}
-
-static void cmd_rec(int argc, char **argv)
-{
-    static const char *const keys[] = {"secs", "size", "q", "xclk", "fb", "fps", "mic", "rate",
-                                       "bs", "ring", "sync", "wsrc", NULL};
-    if (!check_keys(argc, argv, keys)) {
-        return;
-    }
-    rec_args_t a = {.secs = 300, .size = f0_size_find("HD"), .q = DEF_QUALITY, .xclk = DEF_XCLK_MHZ,
-                    .fb = DEF_FB_COUNT, .fps = 0, .mic = 1, .rate = DEF_MIC_RATE, .bs = 32768,
-                    .ring_kb = 2048, .sync_s = 5, .wsrc_int = true};
-    struct {
-        const char *key;
-        long min, max;
-        int *dst;
-    } ints[] = {
-        {"secs", 0, 14400, &a.secs}, {"q", 0, 63, &a.q},       {"xclk", 5, 40, &a.xclk},
-        {"fb", 1, 3, &a.fb},         {"fps", 0, 60, &a.fps},   {"mic", 0, 1, &a.mic},
-        {"rate", 8000, 48000, &a.rate}, {"bs", 512, 262144, &a.bs}, {"ring", 64, 6144, &a.ring_kb},
-        {"sync", 0, 600, &a.sync_s},
-    };
-    for (size_t i = 0; i < sizeof(ints) / sizeof(ints[0]); i++) {
-        long v = *ints[i].dst;
-        if (!opt_int(argc, argv, ints[i].key, ints[i].min, ints[i].max, &v)) {
-            return;
-        }
-        *ints[i].dst = (int)v;
-    }
-    const char *s = args_get(argc, argv, 1, "size");
-    if (s && (a.size = f0_size_find(s)) < 0) {
-        out_msg("size: QVGA VGA SVGA XGA HD SXGA UXGA FHD QXGA");
-        return;
-    }
-    if ((s = args_get(argc, argv, 1, "wsrc"))) {
-        if (strcmp(s, "int") != 0 && strcmp(s, "psram") != 0) {
-            out_msg("wsrc: int or psram");
-            return;
-        }
-        a.wsrc_int = strcmp(s, "int") == 0;
-    }
-    rec_start(&a);
-}
-
-static void cmd_sdsum(int argc, char **argv)
-{
-    if (argc != 2) {
-        out_msg("sdsum <file in /" SD_PROBE_DIR "/>");
-        return;
-    }
-    if (!sd_sum_start(argv[1])) {
-        out_msg("Not started: mount the card, give a probe file (not the one being recorded), one job at a time.");
-    }
-}
-
-static void cmd_sdrm(int argc, char **argv)
-{
-    if (argc != 2) {
-        out_msg("sdrm <file in /" SD_PROBE_DIR "/> | sdrm all");
-        return;
-    }
-    int n = sd_rm(argv[1]);
-    out_msg("Deleted %d file(s).", n);
+    out_emit(&r);
 }
 
 static void run_line(char *line)
 {
+    char raw[LE_MAX + 1];
+    snprintf(raw, sizeof(raw), "%s", line);
     char *argv[ARGS_MAX];
     int argc = args_split(line, argv, ARGS_MAX);
     if (argc == 0) {
@@ -470,41 +457,78 @@ static void run_line(char *line)
     if (strcmp(c, "help") == 0 || strcmp(c, "?") == 0) {
         help();
     } else if (strcmp(c, "info") == 0) {
-        info();
+        cmd_info();
+    } else if (strcmp(c, "status") == 0) {
+        cmd_cam();
+        si_emit_mem("status");
     } else if (strcmp(c, "mem") == 0) {
-        si_emit_mem("cmd");
+        if (argc == 2 && strcmp(argv[1], "mark") == 0) {
+            si_mem_mark();
+            out_msg("Memory minimum counts from now.");
+        }
+        si_emit_mem(argc == 2 ? argv[1] : "cmd");
     } else if (strcmp(c, "wifi") == 0) {
         cmd_wifi(argc, argv);
-    } else if (strcmp(c, "sweep") == 0) {
-        cmd_sweep(argc, argv);
-    } else if (strcmp(c, "soak") == 0) {
-        cmd_soak(argc, argv);
-    } else if (strcmp(c, "mic") == 0) {
-        cmd_mic(argc, argv);
-    } else if (strcmp(c, "tcp") == 0) {
-        cmd_tcp(argc, argv);
-    } else if (strcmp(c, "stats") == 0) {
-        cmd_stats(argc, argv);
-    } else if (strcmp(c, "sd") == 0) {
-        cmd_sd(argc, argv);
-    } else if (strcmp(c, "sdbench") == 0) {
-        cmd_sdbench(argc, argv);
+    } else if (strcmp(c, "scan") == 0) {
+        wifi_scan_report();
+    } else if (strcmp(c, "mode") == 0) {
+        cmd_mode(argc, argv);
+    } else if (strcmp(c, "ap") == 0) {
+        cmd_ap(argc, argv);
+    } else if (strcmp(c, "name") == 0) {
+        const char *rest = raw;
+        while (*rest == ' ' || *rest == '\t') {
+            rest++;
+        }
+        cmd_name(rest + 4);
+    } else if (strcmp(c, "token") == 0) {
+        cmd_token(argc, argv);
+    } else if (strcmp(c, "pair") == 0) {
+        if (argc == 2 && strcmp(argv[1], "close") == 0) {
+            pair_close();
+            out_msg("Pairing window closed.");
+        } else {
+            pair_open();
+        }
     } else if (strcmp(c, "rec") == 0) {
         cmd_rec(argc, argv);
+    } else if (strcmp(c, "sd") == 0) {
+        cmd_sd(argc, argv);
     } else if (strcmp(c, "sdsum") == 0) {
-        cmd_sdsum(argc, argv);
+        if (argc != 2 || !sd_sum_start(argv[1])) {
+            out_msg("sdsum <rec-NNNN.vrec> (not the one being recorded; one job at a time)");
+        }
     } else if (strcmp(c, "sdrm") == 0) {
-        cmd_sdrm(argc, argv);
+        if (argc != 2) {
+            out_msg("sdrm <rec-NNNN.vrec> | sdrm all");
+        } else {
+            out_msg("Deleted %d file(s).", sd_rm(argv[1]));
+        }
+    } else if (strcmp(c, "stats") == 0) {
+        cmd_stats(argc, argv);
+    } else if (strcmp(c, "cam") == 0) {
+        if (argc == 2 && strcmp(argv[1], "fault") == 0) {
+            out_msg(cam_debug_fault() ? "Sensor put into standby: the watchdog should restart it within about 4 s."
+                                      : "Only while the camera runs (start a stream first).");
+        } else {
+            cmd_cam();
+        }
+    } else if (strcmp(c, "test") == 0) {
+        cmd_test(argc, argv);
+    } else if (strcmp(c, "tasks") == 0) {
+        cmd_tasks();
     } else if (strcmp(c, "stop") == 0) {
-        probe_stop();
+        http_stop_all();
         rec_stop();
         sd_stop();
-        mic_stop();
-        netperf_stop();
-        http_stop_all();
         out_msg("Stopping what runs.");
     } else if (strcmp(c, "reboot") == 0) {
         out_msg("Restarting.");
+        av_stop("reboot");
+        rec_stop_reason("reboot");
+        for (int i = 0; i < 50 && (av_busy() || rec_running()); i++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
         vTaskDelay(pdMS_TO_TICKS(200));
         esp_restart();
     } else {

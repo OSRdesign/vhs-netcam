@@ -107,3 +107,43 @@ bool jpeg_looks_whole(const uint8_t *buf, size_t len)
     }
     return false;
 }
+
+bool jpeg_dims(const uint8_t *buf, size_t len, uint16_t *w, uint16_t *h)
+{
+    if (!buf || len < 4 || buf[0] != 0xff || buf[1] != 0xd8) {
+        return false;
+    }
+    size_t limit = len < 4096 ? len : 4096;
+    size_t i = 2;
+    while (i + 4 <= limit) {
+        if (buf[i] != 0xff) {
+            return false;   // not at a marker: not a JPEG we can walk
+        }
+        uint8_t m = buf[i + 1];
+        if (m == 0xff) {
+            i++;            // fill byte
+            continue;
+        }
+        if (m == 0xd8 || m == 0x01 || (m >= 0xd0 && m <= 0xd7)) {
+            i += 2;         // markers without a length
+            continue;
+        }
+        size_t seg = ((size_t)buf[i + 2] << 8) | buf[i + 3];
+        if (seg < 2) {
+            return false;
+        }
+        if (m == 0xc0 || m == 0xc1 || m == 0xc2) {
+            if (i + 9 > limit) {
+                return false;
+            }
+            *h = (uint16_t)((buf[i + 5] << 8) | buf[i + 6]);
+            *w = (uint16_t)((buf[i + 7] << 8) | buf[i + 8]);
+            return true;
+        }
+        if (m == 0xda || m == 0xd9) {
+            return false;   // scan data before any frame header
+        }
+        i += 2 + seg;
+    }
+    return false;
+}

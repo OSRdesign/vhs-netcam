@@ -34,15 +34,19 @@ def main():
         print("No C compiler found (gcc, cc, clang or zig). Set CC.", file=sys.stderr)
         return 2
     OUT.mkdir(parents=True, exist_ok=True)
-    exe = OUT / ("test_core.exe" if os.name == "nt" else "test_core")
-    sources = sorted(str(p) for p in CORE.glob("*.c")) + [str(TEST / "test_core.c")]
-    cmd = cc + ["-std=c11", "-D_DEFAULT_SOURCE", "-D_USE_MATH_DEFINES", "-O1", "-Wall", "-Wextra",
-                "-Werror", "-I", str(CORE), "-o", str(exe)] + sources + ["-lm"]
-    print("$ " + " ".join(cmd[:2]) + " ... -o " + exe.name, flush=True)
-    build = subprocess.run(cmd)
-    if build.returncode != 0:
-        return build.returncode
-    return subprocess.run([str(exe)]).returncode
+    core = sorted(str(p) for p in CORE.glob("*.c"))
+    failed = 0
+    # Each test_*.c is its own program over every core source.
+    for test in sorted(TEST.glob("test_*.c")):
+        exe = OUT / (test.stem + (".exe" if os.name == "nt" else ""))
+        cmd = cc + ["-std=c11", "-D_DEFAULT_SOURCE", "-D_USE_MATH_DEFINES", "-O1", "-Wall", "-Wextra",
+                    "-Werror", "-I", str(CORE), "-o", str(exe)] + core + [str(test), "-lm"]
+        print("$ " + " ".join(cmd[:2]) + " ... -o " + exe.name, flush=True)
+        build = subprocess.run(cmd)
+        if build.returncode != 0:
+            return build.returncode
+        failed |= subprocess.run([str(exe)]).returncode != 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

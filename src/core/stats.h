@@ -46,6 +46,12 @@ double mic_peak_dbfs(const mic_acc_t *m);
 // the last 16 bytes (the sensor may pad after EOI).
 bool jpeg_looks_whole(const uint8_t *buf, size_t len);
 
+// The picture size from a JPEG's SOF0/SOF1/SOF2 marker (searched in the first
+// 4 KB). False when none is found. The camera driver labels frames with the
+// size in force when they are taken out, not when they were made, so frames
+// in flight across a size change carry the wrong label: this reads the truth.
+bool jpeg_dims(const uint8_t *buf, size_t len, uint16_t *w, uint16_t *h);
+
 #ifdef __cplusplus
 }
 #endif

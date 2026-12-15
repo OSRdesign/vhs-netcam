@@ -1,8 +1,8 @@
-// Builds the probe's result lines (pure C, tested on the PC).
+// Builds the console's machine-readable lines (pure C, tested on the PC).
 //
-// Every measurement is one line:  F0 <kind> key=value key=value ...
+// Every report is one line:  NC <kind> key=value key=value ...
 // Values never hold spaces or '=' (they are replaced by '_'), so a reader can
-// split on spaces and then on the first '='. tools/f0_table.py reads them.
+// split on spaces and then on the first '='. (The F0 probe wrote "F0" instead of "NC".)
 #pragma once
 
 #include <stdbool.h>
@@ -13,6 +13,7 @@ extern "C" {
 #endif
 
 #define REP_LINE_MAX 400
+#define REP_PREFIX "NC"
 
 typedef struct {
     char *buf;

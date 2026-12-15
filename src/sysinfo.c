@@ -3,7 +3,6 @@
 #include <math.h>
 #include <stdio.h>
 
-#include "cam.h"
 #include "driver/temperature_sensor.h"
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
@@ -12,22 +11,30 @@
 #include "esp_idf_version.h"
 #include "esp_mac.h"
 #include "esp_psram.h"
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "mic.h"
-#include "net.h"
 #include "out.h"
 #include "config.h"
 #include "sdkconfig.h"
 
 static temperature_sensor_handle_t s_tsens;
 static char s_id[8];
-static volatile int s_stats_every;
-static TaskHandle_t s_stats_task;
+static char s_short[6];
+static char s_boot[10] = "00000000";
+static bool s_marked;
 
 void si_init(void)
+{
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(s_id, sizeof(s_id), "%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(s_short, sizeof(s_short), "%02x%02x", mac[4], mac[5]);
+}
+
+void si_temp_init(void)
 {
     temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(20, 100);
     if (temperature_sensor_install(&cfg, &s_tsens) == ESP_OK) {
@@ -38,14 +45,34 @@ void si_init(void)
     } else {
         s_tsens = NULL;
     }
-    uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    snprintf(s_id, sizeof(s_id), "%02x%02x%02x", mac[3], mac[4], mac[5]);
 }
 
 const char *si_id(void)
 {
     return s_id;
+}
+
+const char *si_short_id(void)
+{
+    return s_short;
+}
+
+const char *si_boot_id(void)
+{
+    return s_boot;
+}
+
+void si_new_boot_id(void)
+{
+    snprintf(s_boot, sizeof(s_boot), "%08lx", (unsigned long)esp_random());
+}
+
+void si_mem_mark(void)
+{
+    if (s_marked) {
+        heap_caps_monitor_local_minimum_free_size_stop();
+    }
+    s_marked = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
 }
 
 float si_temp_c(void)
@@ -100,6 +127,11 @@ static const char *reset_name(esp_reset_reason_t why)
     }
 }
 
+const char *si_reset_reason(void)
+{
+    return reset_name(esp_reset_reason());
+}
+
 void si_emit_boot(void)
 {
     esp_chip_info_t chip;
@@ -113,7 +145,7 @@ void si_emit_boot(void)
     rep_t r;
     rep_begin(&r, buf, sizeof(buf), "boot");
     rep_str(&r, "fw", esp_app_get_description()->version);
-    rep_int(&r, "proto", F0_PROTO);
+    rep_int(&r, "proto", REPORT_PROTO);
     rep_str(&r, "idf", esp_get_idf_version());
     rep_str(&r, "chip", "esp32s3");
     rep_str(&r, "rev", rev);
@@ -125,36 +157,4 @@ void si_emit_boot(void)
     rep_str(&r, "reset", reset_name(esp_reset_reason()));
     si_rep_temp_up(&r);
     out_emit(&r);
-}
-
-static void stats_task(void *arg)
-{
-    (void)arg;
-    for (;;) {
-        int every = s_stats_every;
-        if (every <= 0) {
-            vTaskDelay(pdMS_TO_TICKS(500));
-            continue;
-        }
-        char buf[REP_LINE_MAX];
-        rep_t r;
-        rep_begin(&r, buf, sizeof(buf), "stat");
-        si_rep_temp_up(&r);
-        si_rep_mem(&r);
-        rep_int(&r, "rssi", net_rssi());
-        rep_str(&r, "cam", cam_owner());
-        rep_int(&r, "mic", mic_running() ? 1 : 0);
-        out_emit(&r);
-        for (int i = 0; i < every * 10 && s_stats_every == every; i++) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-        }
-    }
-}
-
-void si_stats_every(int every_s)
-{
-    s_stats_every = every_s;
-    if (!s_stats_task && every_s > 0) {
-        xTaskCreatePinnedToCore(stats_task, "stats", 4096, NULL, 2, &s_stats_task, 0);
-    }
 }

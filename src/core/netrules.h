@@ -1,4 +1,4 @@
-// Small access rules for the probe's HTTP server (pure C, tested on the PC).
+// Small network and access rules of the camera (pure C, tested on the PC).
 #pragma once
 
 #include <stdbool.h>
@@ -19,6 +19,17 @@ bool token_equal(const char *a, const char *b);
 
 // Writes 2*len lowercase hex digits and a NUL into out (2*len+1 bytes).
 void hex_encode(const uint8_t *bytes, size_t len, char *out);
+
+// Parses a dotted quad "a.b.c.d" (each 0-255, no extra text) into host byte
+// order. False on anything else.
+bool ipv4_parse(const char *s, uint32_t *out);
+
+// The camera's own network (SoftAP) address: a private /24 whose last byte is
+// 1-254, for example 10.44.0.1. The camera hands out .100-.110 by DHCP.
+bool ap_address_ok(uint32_t addr);
+
+// A pairing token as stored: 32 lowercase hex digits.
+bool token_format_ok(const char *s);
 
 #ifdef __cplusplus
 }

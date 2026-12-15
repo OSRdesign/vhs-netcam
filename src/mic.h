@@ -1,4 +1,7 @@
-// The PDM microphone check: level, DC offset and the real sample rate.
+// The PDM microphone service. The I2S channel is made once at start, before
+// the camera's first start, and kept (F1, problem 4b: the camera stopped
+// giving frames after the microphone's driver had come and gone); it is only
+// enabled while a user (the /av stream, the recorder) wants sound.
 #pragma once
 
 #include <stdbool.h>
@@ -9,22 +12,43 @@
 extern "C" {
 #endif
 
-// Records for secs seconds (0: until mic_stop) at rate Hz, mono 16-bit, and
-// prints an "F0 mic" line every second and "F0 mic_end" at the end. Runs
-// beside the camera jobs. False when it already runs.
-bool mic_start(int secs, int rate);
-void mic_stop(void);
+#define MIC_BLOCK 512   // samples per read: 32 ms at 16 kHz
+
+// One block for a sink: mono S16 samples, the position of the first sample
+// (counted from the microphone's start, lost samples included), its device
+// time (esp_timer us), and whether samples were lost just before it.
+typedef struct {
+    const int16_t *samples;
+    size_t n;
+    uint64_t pos;
+    int64_t t_us;
+    bool lost;
+} mic_block_t;
+
+// Runs in the microphone task: keep it short (copy and return).
+typedef void (*mic_sink_t)(const mic_block_t *b, void *ctx);
+
+// Makes the channel (call before cam_service_init). False when the driver failed.
+bool mic_init(int rate);
+bool mic_ok(void);
+// Adds a sink; the microphone runs while any is set. At most 2.
+bool mic_add_sink(mic_sink_t sink, void *ctx);
+void mic_remove_sink(mic_sink_t sink, void *ctx);
 bool mic_running(void);
-// Receives every block read (mono S16) with the time of its first sample
-// (esp_timer, microseconds). Runs in the microphone task: keep it short. Set it
-// before mic_start; NULL removes it. While a sink is set the per-second
-// "F0 mic" lines are left out (mic_end still comes).
-typedef void (*mic_sink_t)(const int16_t *samples, size_t count, int64_t t_us);
-void mic_set_sink(mic_sink_t sink);
-// DMA receive-queue overflows of the current or last run.
-uint32_t mic_overflows(void);
-// The last second's level (for the soak and stream lines).
-double mic_last_rms_dbfs(void);
+int mic_rate(void);
+// Changes the rate (16000 or 32000) while no sink is set. False otherwise.
+bool mic_set_rate(int rate);
+
+typedef struct {
+    bool running;
+    int rate;
+    uint64_t samples;       // read since the start of this run
+    uint32_t overflows;     // DMA overflows (lost blocks) this run
+    uint64_t lost_samples;
+    double rms_dbfs;        // last second
+    double dc;              // last second's mean
+} mic_status_t;
+void mic_status(mic_status_t *st);
 
 #ifdef __cplusplus
 }

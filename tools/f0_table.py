@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Turns the F0 probe's serial output into tables.
+"""Turns the console's serial output into tables (the F0 probe's "F0" lines and
+the firmware's "NC" lines).
 
 The firmware prints one line per measurement:
     F0 <kind> key=value key=value ...
@@ -24,7 +25,7 @@ import time
 from pathlib import Path
 
 # Anywhere in the line: a line can follow typed characters that had no newline yet.
-LINE_RE = re.compile(r"F0 ([a-z_]+)((?: [A-Za-z_][A-Za-z0-9_]*=\S*)*)\s*$")
+LINE_RE = re.compile(r"(?:F0|NC) ([a-z_]+)((?: [A-Za-z_][A-Za-z0-9_]*=\S*)*)\s*$")
 SIZE_ORDER = ["QVGA", "VGA", "SVGA", "XGA", "HD", "SXGA", "UXGA", "FHD", "QXGA"]
 HIDDEN_KINDS = {"http"}          # carries the per-boot token
 HIDDEN_KEYS = {"token"}

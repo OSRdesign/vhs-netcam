@@ -1,62 +1,55 @@
-// The microSD card (SPI mode on the Sense board), for the local recording probe.
+// The microSD card (SPI mode on the Sense board), for local recordings.
 //
 // Safety rules, enforced here:
 // - the card is never formatted (a card without a FAT file system is reported
 //   and left alone);
-// - files outside /sd/vhs-netcam-probe/ are only listed (names and sizes), never
-//   opened, written, renamed or deleted;
-// - inside that folder only names the probe makes are accepted
-//   (rec-NNNN.vrec, bench.bin), for writing, reading and deleting.
+// - only the folder /sd/vhs-netcam/ is used, and in it only names the firmware
+//   makes (rec-NNNN.vrec), for writing, reading and deleting. Nothing else on
+//   the card is opened, listed, renamed or deleted (the F0 probe's folder
+//   vhs-netcam-probe included).
+//
+// The card is mounted on demand (a recording, a download, a listing) and
+// unmounted SD_IDLE_UNMOUNT_S after its last use, so the LED (which shares
+// GPIO21 with the card's CS) shows its patterns again.
 #pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "report.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Mounts the card at /sd (SPI clock in kHz). Emits "F0 sd_mount" (and
-// "F0 sd_info" on success). True when mounted.
-bool sd_mount(int freq_khz);
-// sdmmc=true: SD mode, 1 bit, on the S3's SDMMC host (same pins; an experiment
-// beside the SPI mode the board is wired and documented for).
-bool sd_mount_mode(int freq_khz, bool sdmmc);
-void sd_unmount(void);
+void sd_init(void);
+// Mounts when needed and counts a user. False (and *err, a short reason) when
+// the card cannot be used.
+bool sd_acquire(const char **err);
+void sd_release(void);
 bool sd_mounted(void);
-// "F0 sd_info": card type, name, size, file system, cluster, free space.
-void sd_emit_info(void);
-// Lists the root (root=true) or the probe folder: "F0 sd_ls" per entry
-// (name, size, dir) and "F0 sd_ls_end". The root is listed, never read.
-void sd_list(bool root);
+// Unmounts now (console). False when a user holds the card.
+bool sd_unmount_now(void);
 
-// True for a probe file name (rec-NNNN.vrec or bench.bin).
+// True for a recording's name: rec-NNNN.vrec.
 bool sd_name_ok(const char *name);
-// "/sd/vhs-netcam-probe/<name>"; false when the name is not a probe name.
-bool sd_probe_path(const char *name, char *path, size_t cap);
-// Creates the probe folder when missing. False when it cannot be made.
+// "/sd/vhs-netcam/<name>"; false when the name is not a recording's name.
+bool sd_path(const char *name, char *path, size_t cap);
+// Creates the folder when missing (the card must be acquired).
 bool sd_ensure_dir(void);
-// Next free rec-NNNN.vrec name.
+// Next free rec-NNNN.vrec name (the card must be acquired).
 bool sd_next_rec_name(char *name, size_t cap);
-// Deletes one probe file, or every probe file with "all". Emits "F0 sd_rm".
+// Free space in bytes (the card must be acquired); 0 when unknown.
+uint64_t sd_free_bytes(void);
+// Deletes one recording, or every one but the current with "all". Returns the count.
 int sd_rm(const char *name);
-// The probe folder as JSON (for /sd/list). Returns a malloc'd string or NULL.
-char *sd_list_json(void);
+// The folder as JSON (for /sd/list): {"dir","files":[{name,size,recording}],
+// "free_mb","total_mb"}. A malloc'd string, or NULL with *err set.
+char *sd_list_json(const char **err);
+// Console: the card's facts, and the folder.
+void sd_emit_info(void);
+void sd_list(void);
 
-// One background job at a time: a benchmark or a checksum.
-typedef struct {
-    int mib;              // file size per run, MiB
-    long bs[8];           // write/read call sizes, bytes
-    int n_bs;
-    bool src_int;         // from an internal DMA-capable buffer
-    bool src_psram;       // from a PSRAM buffer
-    bool read;            // read the file back too
-} sdbench_args_t;
-
-bool sd_bench_start(const sdbench_args_t *a);
+// SHA-256 of one recording in the background ("NC sdsum" line).
 bool sd_sum_start(const char *name);
 bool sd_job_busy(void);
 void sd_stop(void);
