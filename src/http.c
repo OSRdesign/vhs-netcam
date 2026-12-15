@@ -1,8 +1,12 @@
 #include "http.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "args.h"
 #include "cam.h"
@@ -19,6 +23,8 @@
 #include "netperf.h"
 #include "netrules.h"
 #include "out.h"
+#include "rec.h"
+#include "sd.h"
 #include "stats.h"
 #include "sysinfo.h"
 
@@ -29,6 +35,8 @@ static char s_token[33];
 static volatile bool s_stop_stream;
 static volatile bool s_stop_blast;
 static volatile bool s_blast_busy;
+static volatile bool s_get_busy;
+static volatile bool s_stop_get;
 static int64_t s_last_auth_fail;
 
 // ---- access ----------------------------------------------------------------
@@ -160,6 +168,9 @@ static esp_err_t root_handler(httpd_req_t *req)
                        "/stream?t=TOKEN[&size=SVGA][&q=12][&xclk=20][&fps=0][&secs=0]\n"
                        "/snapshot.jpg?t=TOKEN[&size=SVGA][&q=12][&xclk=20]\n"
                        "/blast?t=TOKEN[&secs=10]\n"
+                       "/sd/list?t=TOKEN   the probe folder on the microSD card (JSON)\n"
+                       "/sd/get?t=TOKEN&f=rec-0001.vrec   one probe file (Range requests work)\n"
+                       "POST /sd/del?t=TOKEN&f=rec-0001.vrec   delete one probe file (f=all: every one)\n"
                        "The token is in the serial console's info.\n");
     return ESP_OK;
 }
@@ -465,6 +476,291 @@ static esp_err_t blast_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+
+// ---- /sd/list, /sd/get, /sd/del -------------------------------------------------
+
+static esp_err_t sdlist_handler(httpd_req_t *req)
+{
+    char query[160];
+    get_query(req, query, sizeof(query));
+    if (!allowed(req, query)) {
+        return ESP_OK;
+    }
+    char *json = sd_list_json();
+    if (!json) {
+        send_text(req, "503 Service Unavailable", "the card is not mounted\n");
+        return ESP_OK;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_sendstr(req, json);
+    free(json);
+    return ESP_OK;
+}
+
+typedef struct {
+    httpd_req_t *req;
+    char name[16];
+    uint64_t start;
+    uint64_t end;      // inclusive
+    uint64_t total;
+    bool partial;
+} get_job_t;
+
+// httpd_send may send part of the buffer; a timeout is retried a few times.
+static bool send_all(httpd_req_t *req, const char *buf, size_t n)
+{
+    int timeouts = 0;
+    while (n > 0) {
+        int s = httpd_send(req, buf, n);
+        if (s == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 4) {
+            continue;
+        }
+        if (s <= 0) {
+            return false;
+        }
+        buf += s;
+        n -= (size_t)s;
+    }
+    return true;
+}
+
+static void get_task(void *arg)
+{
+    get_job_t *job = arg;
+    httpd_req_t *req = job->req;
+    const char *reason = "done";
+    char path[300];
+    sd_probe_path(job->name, path, sizeof(path));
+    bool internal = false;
+    const size_t bs = 16384;
+    char *data = sd_alloc_io(bs, &internal);
+    int fd = data ? open(path, O_RDONLY) : -1;
+    uint64_t sent = 0;
+    int64_t rd_us = 0, tx_us = 0;
+    size_t heap_low = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    int64_t t0 = esp_timer_get_time();
+    if (fd < 0 || lseek(fd, (off_t)job->start, SEEK_SET) != (off_t)job->start) {
+        reason = data ? "open_failed" : "no_memory";
+        const char *msg = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 12\r\n\r\n"
+                          "read failed\n";
+        send_all(req, msg, strlen(msg));
+    } else {
+        char head[400];
+        uint64_t len = job->end - job->start + 1;
+        int n;
+        if (job->partial) {
+            n = snprintf(head, sizeof(head),
+                         "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\n"
+                         "Content-Length: %llu\r\nContent-Range: bytes %llu-%llu/%llu\r\nAccept-Ranges: bytes\r\n"
+                         "Cache-Control: no-store\r\nContent-Disposition: attachment; filename=\"%s\"\r\n\r\n",
+                         (unsigned long long)len, (unsigned long long)job->start, (unsigned long long)job->end,
+                         (unsigned long long)job->total, job->name);
+        } else {
+            n = snprintf(head, sizeof(head),
+                         "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %llu\r\n"
+                         "Accept-Ranges: bytes\r\nCache-Control: no-store\r\n"
+                         "Content-Disposition: attachment; filename=\"%s\"\r\n\r\n",
+                         (unsigned long long)len, job->name);
+        }
+        if (!send_all(req, head, (size_t)n)) {
+            reason = "client_closed";
+        } else {
+            while (sent < len) {
+                if (s_stop_get) {
+                    reason = "stop";
+                    break;
+                }
+                size_t want = len - sent < bs ? (size_t)(len - sent) : bs;
+                int64_t a = esp_timer_get_time();
+                ssize_t got = read(fd, data, want);
+                int64_t b = esp_timer_get_time();
+                rd_us += b - a;
+                if (got <= 0) {
+                    reason = "read_error";
+                    break;
+                }
+                if (!send_all(req, data, (size_t)got)) {
+                    reason = "client_closed";
+                    break;
+                }
+                tx_us += esp_timer_get_time() - b;
+                sent += (uint64_t)got;
+                size_t h = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+                if (h < heap_low) {
+                    heap_low = h;
+                }
+            }
+        }
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    if (data) {
+        heap_caps_free(data);
+    }
+    double secs = (esp_timer_get_time() - t0) / 1e6;
+    char buf[REP_LINE_MAX];
+    rep_t r;
+    rep_begin(&r, buf, sizeof(buf), "sdget");
+    rep_str(&r, "name", job->name);
+    rep_int(&r, "start", (long long)job->start);
+    rep_int(&r, "bytes", (long long)sent);
+    rep_int(&r, "of", (long long)job->total);
+    rep_fix(&r, "secs", secs, 2);
+    rep_fix(&r, "MBps", secs > 0 ? sent / secs / 1e6 : 0, 3);
+    rep_fix(&r, "rd_s", rd_us / 1e6, 2);
+    rep_fix(&r, "tx_s", tx_us / 1e6, 2);
+    rep_str(&r, "buf", internal ? "int" : "psram");
+    rep_int(&r, "heap_int_low", (long long)(heap_low / 1024));
+    rep_int(&r, "rssi", net_rssi());
+    rep_fix(&r, "temp", si_temp_c(), 1);
+    rep_str(&r, "cam", cam_owner());
+    rep_str(&r, "reason", reason);
+    out_emit(&r);
+    httpd_req_async_handler_complete(req);
+    free(job);
+    s_get_busy = false;
+    vTaskDelete(NULL);
+}
+
+// "bytes=a-b", "bytes=a-" or "bytes=-n". False when not satisfiable.
+static bool parse_range(const char *h, uint64_t total, uint64_t *start, uint64_t *end)
+{
+    if (strncmp(h, "bytes=", 6) != 0 || total == 0) {
+        return false;
+    }
+    const char *p = h + 6;
+    char *q;
+    if (*p == '-') {
+        unsigned long long n = strtoull(p + 1, &q, 10);
+        if (q == p + 1 || n == 0) {
+            return false;
+        }
+        *start = n >= total ? 0 : total - n;
+        *end = total - 1;
+        return true;
+    }
+    unsigned long long a = strtoull(p, &q, 10);
+    if (q == p || *q != '-' || a >= total) {
+        return false;
+    }
+    p = q + 1;
+    unsigned long long b = total - 1;
+    if (*p) {
+        b = strtoull(p, &q, 10);
+        if (q == p || b < a) {
+            return false;
+        }
+        if (b >= total) {
+            b = total - 1;
+        }
+    }
+    *start = a;
+    *end = b;
+    return true;
+}
+
+static esp_err_t sdget_handler(httpd_req_t *req)
+{
+    char query[160];
+    get_query(req, query, sizeof(query));
+    if (!allowed(req, query)) {
+        return ESP_OK;
+    }
+    char name[32] = "";
+    char path[300];
+    if (httpd_query_key_value(query, "f", name, sizeof(name)) != ESP_OK || !sd_probe_path(name, path, sizeof(path))) {
+        send_text(req, "400 Bad Request", "f: a probe file name (see /sd/list)\n");
+        return ESP_OK;
+    }
+    if (!sd_mounted()) {
+        send_text(req, "503 Service Unavailable", "the card is not mounted\n");
+        return ESP_OK;
+    }
+    if (rec_is_file(name)) {
+        send_text(req, "409 Conflict", "this file is being recorded\n");
+        return ESP_OK;
+    }
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        send_text(req, "404 Not Found", "no such file\n");
+        return ESP_OK;
+    }
+    if (s_get_busy) {
+        send_text(req, "409 Conflict", "a download already runs\n");
+        return ESP_OK;
+    }
+    get_job_t *job = calloc(1, sizeof(*job));
+    if (!job) {
+        send_text(req, "500 Internal Server Error", "no memory\n");
+        return ESP_OK;
+    }
+    snprintf(job->name, sizeof(job->name), "%s", name);
+    job->total = (uint64_t)st.st_size;
+    job->start = 0;
+    job->end = job->total ? job->total - 1 : 0;
+    char range[64];
+    if (httpd_req_get_hdr_value_str(req, "Range", range, sizeof(range)) == ESP_OK) {
+        if (!parse_range(range, job->total, &job->start, &job->end)) {
+            char cr[48];
+            snprintf(cr, sizeof(cr), "bytes */%llu", (unsigned long long)job->total);
+            httpd_resp_set_hdr(req, "Content-Range", cr);
+            send_text(req, "416 Range Not Satisfiable", "bad range\n");
+            free(job);
+            return ESP_OK;
+        }
+        job->partial = true;
+    }
+    if (job->total == 0) {
+        free(job);
+        httpd_resp_set_type(req, "application/octet-stream");
+        httpd_resp_send(req, "", 0);
+        return ESP_OK;
+    }
+    if (httpd_req_async_handler_begin(req, &job->req) != ESP_OK) {
+        free(job);
+        send_text(req, "500 Internal Server Error", "busy\n");
+        return ESP_OK;
+    }
+    s_get_busy = true;
+    s_stop_get = false;
+    if (xTaskCreatePinnedToCore(get_task, "sdget", 6144, job, 5, NULL, 0) != pdPASS) {
+        httpd_req_async_handler_complete(job->req);
+        free(job);
+        s_get_busy = false;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t sddel_handler(httpd_req_t *req)
+{
+    char query[160];
+    get_query(req, query, sizeof(query));
+    if (!allowed(req, query)) {
+        return ESP_OK;
+    }
+    char name[32] = "";
+    if (httpd_query_key_value(query, "f", name, sizeof(name)) != ESP_OK ||
+        (strcmp(name, "all") != 0 && !sd_name_ok(name))) {
+        send_text(req, "400 Bad Request", "f: a probe file name or all\n");
+        return ESP_OK;
+    }
+    if (!sd_mounted()) {
+        send_text(req, "503 Service Unavailable", "the card is not mounted\n");
+        return ESP_OK;
+    }
+    if (rec_is_file(name)) {
+        send_text(req, "409 Conflict", "this file is being recorded\n");
+        return ESP_OK;
+    }
+    int n = sd_rm(name);
+    char msg[48];
+    snprintf(msg, sizeof(msg), "deleted %d\n", n);
+    send_text(req, n > 0 ? "200 OK" : "404 Not Found", msg);
+    return ESP_OK;
+}
+
 // ---- server ----------------------------------------------------------------
 
 void http_print_urls(void)
@@ -500,7 +796,7 @@ void http_on_connected(void)
         cfg.lru_purge_enable = true;
         cfg.core_id = 0;
         cfg.stack_size = 6144;
-        cfg.max_uri_handlers = 6;
+        cfg.max_uri_handlers = 10;
         if (httpd_start(&s_server, &cfg) != ESP_OK) {
             s_server = NULL;
             out_msg("HTTP server did not start.");
@@ -511,6 +807,9 @@ void http_on_connected(void)
             {.uri = "/stream", .method = HTTP_GET, .handler = stream_handler},
             {.uri = "/snapshot.jpg", .method = HTTP_GET, .handler = snapshot_handler},
             {.uri = "/blast", .method = HTTP_GET, .handler = blast_handler},
+            {.uri = "/sd/list", .method = HTTP_GET, .handler = sdlist_handler},
+            {.uri = "/sd/get", .method = HTTP_GET, .handler = sdget_handler},
+            {.uri = "/sd/del", .method = HTTP_POST, .handler = sddel_handler},
         };
         for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
             httpd_register_uri_handler(s_server, &uris[i]);
@@ -528,4 +827,5 @@ void http_stop_all(void)
 {
     s_stop_stream = true;
     s_stop_blast = true;
+    s_stop_get = true;
 }

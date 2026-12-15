@@ -121,6 +121,10 @@ Type `help` for the commands:
 | `tcp host=<deck address> [port=5001] [secs=10]` | send to a TCP listener on the deck |
 | `stats every=<s>` / `stats off` | a status line (temperature, memory, signal) every few seconds |
 | `mem`, `stop`, `reboot` | memory line; end what runs; restart |
+| `sd mount [khz=20000] [mode=spi\|sdmmc]`, `sd info`, `sd ls [/]`, `sd umount` | the microSD card (see below) |
+| `sdbench [mib=8] [bs=4096,16384,32768,65536] [src=int\|psram\|both] [read=1]` | sequential write and read speed, per call size and source buffer |
+| `rec [secs=300] [size=HD] [q=12] [xclk=20] [fps=0] [mic=1] [rate=16000] [bs=32768] [ring=2048] [sync=5] [wsrc=int\|psram]` | record JPEG frames and the microphone to the card |
+| `sdsum <file>`, `sdrm <file>\|all` | SHA-256 of a probe file (read back from the card); delete probe files |
 
 Sizes: `QVGA VGA SVGA XGA HD SXGA UXGA FHD QXGA` (or `1280x720`), or `all`.
 
@@ -162,7 +166,41 @@ LAN addresses are served. The token changes at every start. It is a probe safegu
 | `/snapshot.jpg?t=..&size=UXGA&q=12` | one JPEG |
 | `/blast?t=..&secs=10` | filler bytes as fast as possible (throughput without the camera) |
 
-One camera user at a time: a stream, snapshot, sweep or soak gets `409` while another runs.
+| `/sd/list?t=..` | the probe folder on the card, JSON |
+| `/sd/get?t=..&f=rec-0001.vrec` | one probe file, with `Content-Length`; `Range: bytes=N-` resumes (`206`) |
+| `POST /sd/del?t=..&f=rec-0001.vrec` | delete one probe file (`f=all`: every one) |
+
+One camera user at a time: a stream, snapshot, sweep, soak or recording gets `409` while another runs.
+
+### microSD recording probe
+
+The Sense board's card slot is wired for SPI: SCK 7, MISO 8, MOSI 9, **CS 21 (the user LED's pin)**. While the
+card is mounted the LED belongs to the card (it flickers with card traffic) and is no camera light.
+
+- `sd mount` mounts the card at 20 MHz. It **never formats**: a card without a FAT file system is reported
+  (`hint=no_fat_filesystem_not_formatting`) and left alone. FAT32 (SDHC) cards were tested; exFAT is not built in.
+- The probe writes only inside `/vhs-netcam-probe/`, and only the names it makes (`rec-NNNN.vrec`, `bench.bin`);
+  `sd ls /` lists the root's names and sizes without opening anything.
+- `rec` writes one `.vrec` file: a 64-byte header, then records of a 24-byte header (type `JPEG`/`PCM `/`END `,
+  size, capture time in microseconds, sequence, aux) and the payload. The layout is in `src/rec.h`. The camera
+  loop copies each frame into a 2 MB PSRAM ring; a writer task copies 32 KB at a time into an internal DMA buffer
+  and writes it to the card, so a slow card write costs ring space, not frames. `F0 rec` lines every 5 s;
+  `F0 rec_end`, `F0 rec_end2` and `F0 rec_sum` (the SHA-256 of what was written) at the end. Recording stops by
+  itself above 70 C.
+- Fetch a recording over Wi-Fi and check it:
+  ```powershell
+  python tools\vrec_fetch.py --host <camera> --token <token> list
+  python tools\vrec_fetch.py --host <camera> --token <token> get rec-0001.vrec --sha256 <sha from rec_sum or sdsum>
+  ```
+- Turn it into a video (ffmpeg on the PATH, or in WSL, for the seek index and for MP4; the MKV itself is written
+  in Python):
+  ```powershell
+  python tools\vrec_convert.py rec-0001.vrec --info      # frames, gaps, audio, the END totals
+  python tools\vrec_convert.py rec-0001.vrec             # rec-0001.mkv: MJPEG + PCM, no re-encoding
+  python tools\vrec_convert.py rec-0001.vrec --mp4       # rec-0001.mp4: H.264 + AAC
+  ```
+- `sd mount mode=sdmmc` tries the S3's SD host in 1-bit mode on the same pins. A card that was used in SPI mode
+  since power-up only answers SPI: unplug the board first.
 
 ## The F0 measurements (about 30 minutes with the owner)
 

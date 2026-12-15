@@ -20,6 +20,7 @@ static volatile uint32_t s_overflows;
 static volatile double s_last_dbfs = -120.0;
 static int s_secs;
 static int s_rate;
+static mic_sink_t volatile s_sink;
 
 static bool IRAM_ATTR on_overflow(i2s_chan_handle_t h, i2s_event_data_t *e, void *ctx)
 {
@@ -116,12 +117,24 @@ static void mic_task(void *arg)
         t_last = now;
         samples_all += n;
         sec_samples += (uint32_t)n;
+        mic_sink_t sink = s_sink;
+        if (sink) {
+            // Time of the block's first sample: the read returns when the last one arrived.
+            sink(block, n, now - (int64_t)n * 1000000 / s_rate);
+        }
         mic_acc_add(&sec_acc, block, n);
         mic_acc_add(&all_acc, block, n);
 
         if (now >= next_report) {
             sec++;
             s_last_dbfs = mic_rms_dbfs(&sec_acc);
+            if (s_sink) {
+                // Recording: the rec lines carry the level; no line every second.
+                mic_acc_reset(&sec_acc);
+                sec_samples = 0;
+                next_report += 1000000;
+                continue;
+            }
             char buf[REP_LINE_MAX];
             rep_t r;
             rep_begin(&r, buf, sizeof(buf), "mic");
@@ -183,6 +196,16 @@ void mic_stop(void)
 bool mic_running(void)
 {
     return s_running;
+}
+
+void mic_set_sink(mic_sink_t sink)
+{
+    s_sink = sink;
+}
+
+uint32_t mic_overflows(void)
+{
+    return s_overflows;
 }
 
 double mic_last_rms_dbfs(void)

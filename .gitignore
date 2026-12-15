@@ -14,6 +14,7 @@ __pycache__/
 # Serial logs and local notes: they may hold addresses or network details
 *.log
 logs/
+runs/
 local/
 *.local
 .env

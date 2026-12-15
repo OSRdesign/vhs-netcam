@@ -27,8 +27,22 @@
 #define MIC_PIN_CLK    42
 #define MIC_PIN_DATA   41
 
-// User LED, lit when the pin is low. Shared with the microSD card's CS (no card in F0).
+// User LED, lit when the pin is low. Shared with the microSD card's CS: while
+// the card is mounted the SPI driver owns the pin and the LED shows card
+// traffic (lit while CS is low), not the camera.
 #define LED_PIN        21
+
+// microSD slot on the Sense board, SPI mode (Seeed's pin map; J3 bridged as
+// shipped). No overlap with the camera or the microphone pins.
+#define SD_PIN_SCK     7
+#define SD_PIN_MISO    8
+#define SD_PIN_MOSI    9
+#define SD_PIN_CS      21
+#define SD_MOUNT_POINT "/sd"
+// The only folder the probe writes to; files outside it are never opened for
+// writing, renamed or deleted.
+#define SD_PROBE_DIR   "vhs-netcam-probe"
+#define SD_TEMP_LIMIT  70.0f  // C: recordings and benchmarks stop above this
 
 // Probe defaults (each one can be changed per command)
 #define DEF_XCLK_MHZ   20

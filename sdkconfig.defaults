@@ -65,3 +65,9 @@ CONFIG_OV5640_SUPPORT=y
 CONFIG_OV2640_SUPPORT=y
 CONFIG_CAMERA_TASK_STACK_SIZE=4096
 CONFIG_CAMERA_CORE1=y
+
+# microSD (local recording probe): long file names for the probe folder and
+# for listing the card's root as it is
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255
+CONFIG_FATFS_API_ENCODING_UTF_8=y
