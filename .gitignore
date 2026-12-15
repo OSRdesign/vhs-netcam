@@ -1,0 +1,19 @@
+# PlatformIO and ESP-IDF build output
+.pio/
+.vscode/
+managed_components/
+build/
+# Generated full configs (sdkconfig.defaults is the source)
+sdkconfig
+sdkconfig.*
+!sdkconfig.defaults
+# Host test binaries and Python caches
+test/native/build/
+__pycache__/
+*.pyc
+# Serial logs and local notes: they may hold addresses or network details
+*.log
+logs/
+local/
+*.local
+.env
