@@ -7,6 +7,10 @@ CyberdeckZero video app, on a **Seeed XIAO ESP32S3 Sense**.
 plain MJPEG stream and snapshots to any browser or VLC, and records to its microSD card. It needs a pairing
 token for everything; the token is handed out only while the BOOT button opens a pairing window.
 
+The client is the VHS app in [OSRdesign/cyberdeck-zero-apps](https://github.com/OSRdesign/cyberdeck-zero-apps)
+(app `vhs`); VHS 0.9.0 is the first version with network camera support. Any other client can use the endpoints
+below and [PROTOCOL.md](PROTOCOL.md).
+
 - `GET /av`: one stream with the JPEG frames, 16 kHz mono sound and the camera's clock, each record stamped with
   the camera's time in microseconds (format in [PROTOCOL.md](PROTOCOL.md)).
 - `GET /stream` (MJPEG) and `GET /snapshot.jpg` for browsers, VLC and `curl`.
@@ -57,8 +61,8 @@ set.
 
 All PlatformIO projects on the PC share `%USERPROFILE%\.platformio`. A project pinned to another pioarduino
 release swaps the toolchain, esptool and SCons for its own versions when it builds. Never run two `pio` commands at
-once, uploads included. To keep this project's tools apart, set `PLATFORMIO_CORE_DIR` to a folder of its own
-before every `pio` command.
+once, uploads included. Optional: to keep this project's tools apart, set `PLATFORMIO_CORE_DIR` to a folder of
+its own before every `pio` command.
 
 The first build downloads the pinned platform, ESP-IDF 5.5.6, the toolchain and the components (about 1.5 GB).
 After a change in `src/` a build takes about 2 minutes. The build is free of warnings; keep it so.
